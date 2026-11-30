@@ -75,6 +75,9 @@ test("Chiphell's notices become rows that open the thread they are about", () =>
   expect(rows.length).toBe(2);
   expect(rows[0].id).toBe("1234567");
   expect(rows[0].author).toBe("BWB");
+  // The sender's face and uid are already on the notice page: no profile request is needed.
+  expect(rows[0].uid).toBe("100");
+  expect(rows[0].avatar).toContain("00/01/00_avatar_small.jpg");
   expect(rows[0].at).toBe("2026-11-28 10:00");
   expect(rows[0].title).toContain("回复了您的帖子");
   expect(rows[0].title).toContain("自家的工具更加齐全了");
@@ -303,6 +306,19 @@ test("Chiphell's favorites are `li#fav_…` rows, not 4d4y's table", () => {
   expect(rows[1].id).toBe("2918510");
 });
 
+test("a Chiphell row keeps the face and uid the page prints beside it", () => {
+  // Some skins print the member's avatar in the row (favorites/notices); reading it here means
+  // the list draws a real face immediately instead of waiting on a profile lookup.
+  const page = `<ul id="favorite_ul"><li id="fav_1" class="bbda ptm pbm">
+<dd class="m avt mbn"><a href="space-uid-355931.html"><img src="./data/avatar/000/35/59/31_avatar_small.jpg?ts=1681099594" class="user_avatar"></a></dd>
+<a href="thread-2919401-1-1.html" target="_blank">一个收藏的帖子</a> <span class="xg1">2026-11-21 07:29</span>
+</li></ul>`;
+  const rows = parseChiphellSpaceList(page);
+  expect(rows.length).toBe(1);
+  expect(rows[0].uid).toBe("355931");
+  expect(rows[0].avatar).toContain("35/59/31_avatar_small.jpg");
+});
+
 test("a favorite's favid and the page's form hash come from the served favorites page", () => {
   const page = `
 <input type="hidden" name="formhash" value="a1b2c3d4" />
@@ -337,6 +353,7 @@ test("a Chiphell thread list row names its board, counts and last post", () => {
   expect(rows[0].id).toBe("2921607");
   expect(rows[0].title).toBe("穿越剧为啥这么火");
   expect(rows[0].fid).toBe("312");
+  expect(rows[0].uid).toBe("143578");
   expect(rows[0].replies).toBe(25);
   expect(rows[0].views).toBe(781);
   expect(rows[0].at).toBe("2026-11-28 11:52");

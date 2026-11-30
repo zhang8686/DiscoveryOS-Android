@@ -100,7 +100,9 @@ export function warmedCount(): number {
 const faceAsked = new Set<string>();
 const faceQueue: string[] = [];
 let faceActive = 0;
-const FACE_CONCURRENCY = 3;
+// Faces are small and short-lived, and the list is what the reader is looking at: use the
+// picture pool's four threads so a screenful arrives together instead of three at a time.
+const FACE_CONCURRENCY = 4;
 
 function pumpFaces(): void {
   while (faceActive < FACE_CONCURRENCY && faceQueue.length > 0) {

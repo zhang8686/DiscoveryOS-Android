@@ -1,5 +1,6 @@
 import { expect, test } from "nsh/test";
 import { imageIdentity, postImages } from "./imageViewer";
+import { fixImages, showAttachedPictures } from "../discuz/parse";
 
 const HOST = "https://www.4d4y.com/forum/";
 
@@ -58,4 +59,17 @@ test("smilies are not pictures to step through", () => {
   const items = postImages(body);
   expect(items.length).toBe(1);
   expect(items[0].url).toBe(`${HOST}data/attachment/forum/abc.jpg`);
+});
+
+test("a post's inline pictures and their attachment lines make one page each", () => {
+  // The 4d4y shape end to end: two pictures inline, then the two attachment lines Discuz prints
+  // at the end of the post. The viewer used to hold four pages (`1, 2, 1', 2'`), so stepping past
+  // the second picture landed on a copy of the first.
+  const body =
+    `<a href="javascript:;"><img onclick="zoom(this, 'attachments/d/1.jpg')" src="attachments/d/1.jpg.thumb.jpg"></a>\n` +
+    `<a href="javascript:;"><img onclick="zoom(this, 'attachments/d/2.jpg')" src="attachments/d/2.jpg.thumb.jpg"></a>\n` +
+    '<div class="t_attach" id="aid1"><a href="https://www.4d4y.com/forum/attachment.php?aid=1">1.jpg</a> (310.76 KB)</div>\n' +
+    '<div class="t_attach" id="aid2"><a href="https://www.4d4y.com/forum/attachment.php?aid=2">2.jpg</a> (120.11 KB)</div>';
+  const html = showAttachedPictures(fixImages(body), () => true);
+  expect(postImages(html).length).toBe(2);
 });

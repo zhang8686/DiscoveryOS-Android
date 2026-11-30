@@ -521,6 +521,25 @@ test("keeps the download of a picture the post already shows", () => {
   expect(showAttachedPictures(html, () => true)).toBe(html);
 });
 
+test("a picture is drawn once even when its aimg mark was unwrapped", () => {
+  // 4d4y's Discuz! 7.2 body: the picture inline inside a script link, and its attachment line at
+  // the end of the post naming the same file. `fixImages` unwraps the script link and the
+  // `aimg_<aid>` mark goes with it, so the file's name is what ties the two together. Without the
+  // test the picture was drawn twice (inline and from its attachment line) and the viewer stepped
+  // from it onto a copy of itself — one swipe that had to be made twice.
+  const body =
+    `<a href="javascript:;"><img onclick="zoom(this, 'attachments/d/a.jpg')" src="attachments/d/a.jpg.thumb.jpg"></a>\n` +
+    '<div class="t_attach" id="aid12"><a href="https://www.4d4y.com/forum/attachment.php?aid=12">a.jpg</a> (310.76 KB)</div>';
+  const drawn = showAttachedPictures(fixImages(body), () => true);
+  expect(drawn.match(/<img\b/gi)?.length).toBe(1);
+  expect(drawn.includes('aid=12"><img')).toBe(false);
+  // A picture the body never showed still arrives from its attachment line.
+  const other =
+    `<a href="javascript:;"><img onclick="zoom(this, 'attachments/d/b.jpg')" src="attachments/d/b.jpg.thumb.jpg"></a>\n` +
+    '<div class="t_attach" id="aid13"><a href="https://www.4d4y.com/forum/attachment.php?aid=13">c.jpg</a></div>';
+  expect(showAttachedPictures(fixImages(other), () => true).match(/<img\b/gi)?.length).toBe(2);
+});
+
 test("draws a bare attachment link that is a picture", () => {
   const html = '看图：<a href="https://www.4d4y.com/forum/attachment.php?aid=7">a.jpg</a>';
   const picture =

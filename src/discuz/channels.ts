@@ -93,8 +93,3 @@ export function mergeChannels(found: Channel[], site: Site = "4d4y"): Channel[] 
   }
   return out;
 }
-
-/** Merges boards found on a served page into the built-in list of a forum. */
-export function mergeFound(found: Channel[], site: Site): Channel[] {
-  return mergeChannels(found, site);
-}

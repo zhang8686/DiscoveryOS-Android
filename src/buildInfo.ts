@@ -5,4 +5,4 @@
  * in instead — keep them equal to `nsh.json` (the tests cannot check it: the sandbox denies reads
  * outside the app's directories, so `scripts/release.sh`-style packaging must compare the two).
  */
-export const BUILD_INFO = { version: "1.3.0", build: 160 } as const;
+export const BUILD_INFO = { version: "1.3.1", build: 161 } as const;

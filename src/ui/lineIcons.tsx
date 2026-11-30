@@ -7,7 +7,7 @@ export type IconName =
   | "tag" | "telescope" | "pencil" | "geek" | "phone" | "apple" | "robot"
   | "palm" | "windows" | "headphones" | "thought" | "bowl" | "lipstick"
   | "chat" | "list" | "grip" | "image" | "paperclip" | "chevronUp" | "chevronDown" | "thumb"
-  | "bubblePlus";
+  | "bubblePlus" | "home" | "monitor" | "news" | "medal" | "flag" | "archive" | "game";
 
 type Ctx = {
   m: (x: number, y: number) => void;
@@ -255,6 +255,51 @@ const SHAPES: Record<IconName, Shape> = {
     c.stroke();
     c.m(0.32, 0.46); c.l(0.68, 0.46); c.stroke();
     c.m(0.5, 0.28); c.l(0.5, 0.64); c.stroke();
+  },
+  home: (c) => {
+    c.m(0.12, 0.46); c.l(0.5, 0.14); c.l(0.88, 0.46); c.stroke();
+    c.m(0.24, 0.42); c.l(0.24, 0.86); c.l(0.76, 0.86); c.l(0.76, 0.42); c.stroke();
+    c.m(0.42, 0.86); c.l(0.42, 0.62); c.l(0.58, 0.62); c.l(0.58, 0.86); c.stroke();
+  },
+  monitor: (c) => {
+    c.m(0.12, 0.18); c.l(0.88, 0.18); c.l(0.88, 0.68); c.l(0.12, 0.68);
+    c.l(0.12, 0.18); c.stroke();
+    c.m(0.5, 0.68); c.l(0.5, 0.84); c.stroke();
+    c.m(0.32, 0.88); c.l(0.68, 0.88); c.stroke();
+  },
+  news: (c) => {
+    c.m(0.16, 0.2); c.l(0.76, 0.2); c.l(0.76, 0.84); c.l(0.24, 0.84);
+    c.q(0.16, 0.84, 0.16, 0.74); c.l(0.16, 0.2); c.stroke();
+    c.m(0.28, 0.36); c.l(0.62, 0.36); c.stroke();
+    c.m(0.28, 0.52); c.l(0.62, 0.52); c.stroke();
+    c.m(0.28, 0.68); c.l(0.5, 0.68); c.stroke();
+  },
+  medal: (c) => {
+    c.circle(0.5, 0.38, 0.2); c.stroke();
+    c.m(0.4, 0.54); c.l(0.32, 0.9); c.l(0.5, 0.78); c.l(0.68, 0.9);
+    c.l(0.6, 0.54); c.stroke();
+    c.m(0.43, 0.39); c.l(0.48, 0.45); c.l(0.58, 0.31); c.stroke();
+  },
+  flag: (c) => {
+    c.m(0.26, 0.1); c.l(0.26, 0.9); c.stroke();
+    c.m(0.26, 0.14); c.q(0.44, 0.06, 0.62, 0.14); c.l(0.78, 0.2);
+    c.l(0.78, 0.46); c.q(0.62, 0.38, 0.44, 0.46); c.l(0.26, 0.4); c.stroke();
+  },
+  archive: (c) => {
+    c.m(0.14, 0.24); c.l(0.86, 0.24); c.l(0.86, 0.42); c.l(0.14, 0.42);
+    c.l(0.14, 0.24); c.stroke();
+    c.m(0.2, 0.42); c.l(0.2, 0.86); c.l(0.8, 0.86); c.l(0.8, 0.42); c.stroke();
+    c.m(0.38, 0.56); c.l(0.62, 0.56); c.stroke();
+  },
+  game: (c) => {
+    c.m(0.16, 0.44); c.q(0.16, 0.24, 0.34, 0.24); c.l(0.66, 0.24);
+    c.q(0.84, 0.24, 0.84, 0.44); c.l(0.78, 0.72);
+    c.q(0.75, 0.84, 0.64, 0.82); c.l(0.56, 0.74); c.l(0.44, 0.74);
+    c.l(0.36, 0.82); c.q(0.25, 0.84, 0.22, 0.72); c.l(0.16, 0.44); c.stroke();
+    c.m(0.32, 0.42); c.l(0.32, 0.58); c.stroke();
+    c.m(0.24, 0.5); c.l(0.4, 0.5); c.stroke();
+    c.circle(0.68, 0.46, 0.045); c.stroke();
+    c.circle(0.76, 0.56, 0.045); c.stroke();
   },
 };
 

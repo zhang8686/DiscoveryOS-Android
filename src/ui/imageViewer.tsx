@@ -254,8 +254,22 @@ async function sharePicture(url: string, name: string): Promise<void> {
 
 export function ImageViewer() {
   const win = windowSize();
-  const availW = Math.max(200, win.width - 24);
-  const availH = Math.max(220, win.height - 130);
+  const maxW = Math.max(200, win.width - 24);
+  const maxH = Math.max(220, win.height - 130);
+  // The drag surface's own frame, once laid out. The picture's box must fit inside it: a box wider
+  // or taller than the surface makes the zoomable scroll around it scrollable, and the platform's
+  // scroll view then takes the sideways drag before the pan below ever sees it — the swipe that
+  // "did nothing". Before the first layout the window is the best guess there is.
+  const surfaceW = signal(0);
+  const surfaceH = signal(0);
+  const availW = () => {
+    const measured = surfaceW();
+    return measured > 0 ? Math.min(maxW, Math.floor(measured)) : maxW;
+  };
+  const availH = () => {
+    const measured = surfaceH();
+    return measured > 0 ? Math.min(maxH, Math.floor(measured)) : maxH;
+  };
   const entrance = createMotion();
   // A downward drag closes the viewer; a sideways one steps to the post's other pictures.
   const dismissPan = createAnimatedValue(0);
@@ -293,7 +307,7 @@ export function ImageViewer() {
     const from = shownIndex;
     shownIndex = g.index;
     const seq = ++stepSeq;
-    const travel = availW;
+    const travel = availW();
     if (reduceMotion()) {
       leaving.set(null);
       leavingX.set(0);
@@ -410,6 +424,12 @@ export function ImageViewer() {
         <View
           pan={{ y: dismissPan, x: stepPan }}
           panActivation={{ activeOffsetX: 40, activeOffsetY: 40 }}
+          onLayout={(e: { bounds: { size: { width: number; height: number } } }) => {
+            const w = Math.floor(e.bounds.size.width);
+            const h = Math.floor(e.bounds.size.height);
+            if (w > 0 && w !== surfaceW()) surfaceW.set(w);
+            if (h > 0 && h !== surfaceH()) surfaceH.set(h);
+          }}
           onPanEnd={(e: any) => {
             const dx = e?.translation?.x ?? 0;
             const vx = e?.velocity?.x ?? 0;
@@ -435,7 +455,7 @@ export function ImageViewer() {
               onPress={() => undefined}
               onLongPress={() => menuOpen.set(true)}
               accessibilityLabel="长按查看图片选项"
-              style={{ width: availW, height: availH, overflow: "hidden", backgroundColor: "#101114" }}
+              style={{ width: availW(), height: availH(), overflow: "hidden", backgroundColor: "#101114" }}
             >
               {/* The picture shown keeps this first position in the box for its whole life, so a
                   step never remounts (and re-decodes) it: the one being left is drawn after it,
@@ -448,7 +468,7 @@ export function ImageViewer() {
                 // No fade: one on top of the slide would show the box through the arriving picture.
                 fadeDuration={0}
                 style={{
-                  width: availW, height: availH, objectFit: "contain", borderRadius: 6,
+                  width: availW(), height: availH(), objectFit: "contain", borderRadius: 6,
                   transform: [{ translateX: enteringX }], zIndex: 2,
                 }}
               />
@@ -463,7 +483,7 @@ export function ImageViewer() {
                     notify("image-full", "原图加载失败，已显示缩略图。");
                   }}
                   style={{
-                    position: "absolute", left: 0, top: 0, width: availW, height: availH,
+                    position: "absolute", left: 0, top: 0, width: availW(), height: availH(),
                     objectFit: "contain", borderRadius: 6,
                     transform: [{ translateX: enteringX }], zIndex: 3,
                   }}
@@ -474,7 +494,7 @@ export function ImageViewer() {
                   src={gallery()!.items[leaving()!].display}
                   fadeDuration={0}
                   style={{
-                    position: "absolute", left: 0, top: 0, width: availW, height: availH,
+                    position: "absolute", left: 0, top: 0, width: availW(), height: availH(),
                     objectFit: "contain", borderRadius: 6,
                     transform: [{ translateX: leavingX }], zIndex: 1,
                   }}

@@ -10,7 +10,7 @@ import { avatarUrlForUid } from "../discuz/avatarUrl";
 import { clearResolvedAvatars, userAvatar } from "../discuz/avatarCache";
 import { loadNoticeCounts, markNoticesRead } from "../discuz/notifications";
 import { currentUser } from "../discuz/client";
-import { cleanChannelTitle, mergePage, type Channel, type Post, type Reply, absolutize, fixDiscuzMarkup, fixImages, hostBase } from "../discuz/parse";
+import { absoluteAvatar, cleanChannelTitle, mergePage, type Channel, type Post, type Reply, absolutize, fixDiscuzMarkup, fixImages, hostBase } from "../discuz/parse";
 import { Thread } from "./Thread";
 import { NewThread } from "./NewThread";
 import { Conversation } from "./Conversation";
@@ -60,7 +60,7 @@ function avatarSignal(name: string, site: Site = currentSite()): ReturnType<type
 const avatarPending = new Set<string>();
 const avatarQueue: string[] = [];
 let avatarActive = 0;
-const AVATAR_CONCURRENCY = 4;
+const AVATAR_CONCURRENCY = 6;
 
 function resolveAvatarByName(name: string | undefined, site: Site = currentSite()): void {
   if (!name) return;
@@ -88,9 +88,60 @@ function pumpAvatars(): void {
   }
 }
 
-/** A row's avatar URL: by uid when known, else by the poster's name once resolved. */
+// A Chiphell favorite's row names only the thread, not its author. The thread's first reply
+// carries the face, and `loadReplyPage` is already warmed for the rows on screen, so this reuses
+// that request instead of adding one. Bounded like the page warm-up: a list resolves a handful of
+// faces, not every row, and a thread is asked at most once.
+const threadAvatarSignals = new Map<string, ReturnType<typeof signal<string>>>();
+const threadAvatarPending = new Set<string>();
+const threadAvatarQueue: string[] = [];
+let threadAvatarActive = 0;
+const THREAD_AVATAR_CONCURRENCY = 2;
+const THREAD_AVATAR_LIMIT = 8;
+let threadAvatarBudget = THREAD_AVATAR_LIMIT;
+
+function threadAvatarSignal(tid: string): ReturnType<typeof signal<string>> {
+  let s = threadAvatarSignals.get(tid);
+  if (!s) {
+    s = signal("");
+    threadAvatarSignals.set(tid, s);
+  }
+  return s;
+}
+
+function resolveThreadAvatar(tid: string): void {
+  if (DEMO || !tid || threadAvatarBudget <= 0 || threadAvatarPending.has(tid) || threadAvatarSignal(tid)() !== "") return;
+  threadAvatarBudget--;
+  threadAvatarPending.add(tid);
+  threadAvatarQueue.push(tid);
+  pumpThreadAvatars();
+}
+
+function pumpThreadAvatars(): void {
+  while (threadAvatarActive < THREAD_AVATAR_CONCURRENCY && threadAvatarQueue.length > 0) {
+    const tid = threadAvatarQueue.shift()!;
+    threadAvatarActive++;
+    const site = siteOfThread(tid);
+    loadReplyPage(tid, 1)
+      .then((page) => {
+        const author = page.replies[0]?.author;
+        const url = author?.avatar
+          ? absoluteAvatar(author.avatar, SITES[site].base)
+          : avatarUrlForUid(author?.id, site);
+        threadAvatarSignal(tid).set(url ?? "");
+        if (url) warmAvatars([url], 1);
+      })
+      .catch(() => threadAvatarSignal(tid).set(""))
+      .finally(() => { threadAvatarPending.delete(tid); threadAvatarActive--; pumpThreadAvatars(); });
+  }
+}
+
+/** A row's avatar URL: a face the row itself carries, a thread's first post, by uid, or by name. */
 function avatarFor(p: Post): string | undefined {
   const site = siteOfThread(p.id);
+  if (p.avatar) return absoluteAvatar(p.avatar, SITES[site].base);
+  const byThread = threadAvatarSignals.get(p.id)?.();
+  if (byThread) return byThread;
   return avatarUrlForUid(p.uid, site) ?? avatarOfName(avatarName(p), site);
 }
 
@@ -120,11 +171,20 @@ function warmAvatarNames(ps: Post[]): void {
   untracked(() => {
     const faces: string[] = [];
     for (const p of ps) {
-      // A row with a uid needs no lookup — its face address is already known, so it is fetched
-      // now (a screenful at most), before the row that draws it exists.
-      const byUid = avatarUrlForUid(p.uid, siteOfThread(p.id));
+      // A row with a face or a uid needs no lookup — its picture address is already known, so it
+      // is fetched now (a screenful at most), before the row that draws it exists.
+      const site = siteOfThread(p.id);
+      if (p.avatar) {
+        faces.push(absoluteAvatar(p.avatar, SITES[site].base));
+        continue;
+      }
+      const byUid = avatarUrlForUid(p.uid, site);
       if (byUid) faces.push(byUid);
-      else resolveAvatarByName(avatarName(p), siteOfThread(p.id));
+      else {
+        const name = avatarName(p);
+        if (name) resolveAvatarByName(name, site);
+        else resolveThreadAvatar(p.id);
+      }
     }
     warmAvatars(faces, AVATAR_EAGER_ROWS);
   });
@@ -134,9 +194,19 @@ function onRowsViewable(info: { viewableItems: { item: ListRow }[] }): void {
     const faces: string[] = [];
     for (const v of info.viewableItems) {
       if (v.item.kind !== "post") continue;
-      const byUid = avatarUrlForUid(v.item.post.uid, siteOfThread(v.item.post.id));
-      if (byUid) faces.push(byUid);
-      else resolveAvatarByName(avatarName(v.item.post), siteOfThread(v.item.post.id));
+      const post = v.item.post;
+      const site = siteOfThread(post.id);
+      if (post.avatar) {
+        faces.push(absoluteAvatar(post.avatar, SITES[site].base));
+      } else {
+        const byUid = avatarUrlForUid(post.uid, site);
+        if (byUid) faces.push(byUid);
+        else {
+          const name = avatarName(post);
+          if (name) resolveAvatarByName(name, site);
+          else resolveThreadAvatar(post.id);
+        }
+      }
       // The row is on screen, so it is a tap away: fetching its first reply page now is what makes
       // the tap open at once instead of waiting on the network (see `warmThreadPage`).
       warmThreadPage(v.item.post.id);
@@ -163,6 +233,9 @@ function resetThreadWarm(): void {
   warmRunning = false;
   warmQueue.length = 0;
   warmQueued.clear();
+  // A new list may open with a new set of threads whose rows name no author.
+  threadAvatarBudget = THREAD_AVATAR_LIMIT;
+  threadAvatarQueue.length = 0;
 }
 
 function warmThreadPage(tid: string): void {
@@ -2001,8 +2074,7 @@ export function Forum(props: {
                     return (
                       <View>
                         <View
-                          onPress={() => pickerSite.set(site)}
-                          accessibilityLabel={`管理 ${SITES[site].name} 板块`}
+                          testID={`board-heading-${site}`}
                           style={{
                             flexDirection: "row", alignItems: "center",
                             paddingHorizontal: isRail() ? 2 : 8, paddingTop: 8, paddingBottom: 2,
@@ -2022,8 +2094,10 @@ export function Forum(props: {
                           </Text>
                           {isRail() ? null : (
                             <View
+                              onPress={() => pickerSite.set(site)}
+                              accessibilityLabel={`管理 ${SITES[site].name} 板块`}
                               testID={`board-manage-icon-${site}`}
-                              style={{ width: 20, height: 20, alignItems: "center", justifyContent: "center" }}
+                              style={{ width: 24, height: 24, alignItems: "center", justifyContent: "center", borderRadius: 6 }}
                             >
                               <LineIcon name="bubblePlus" size={16} />
                             </View>

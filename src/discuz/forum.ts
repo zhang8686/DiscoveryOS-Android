@@ -617,10 +617,14 @@ async function chiphellFavorite(tid: string, op: "add" | "delete"): Promise<bool
 /** The user's UID and avatar (`DiscuzAPI.loadUser`). Chiphell's page links its avatar relatively
  *  (`./data/avatar/…`), so it is resolved to an absolute address before anyone draws it. */
 export async function loadUser(name: string, site: Site = currentSite(), uid?: string): Promise<Author | undefined> {
-  const html = await request("GET", site === "chiphell" ? "home.php" : "space.php", {
-    query: site === "chiphell"
-      ? (uid ? [["mod", "space"], ["uid", uid], ["do", "profile"], ["from", "space"]] : [["mod", "space"], ["do", "profile"], ["username", name]])
-      : [["username", name]],
+  // Chiphell's canonical member pages are `space-uid-N.html` / `space-username-NAME.html`.
+  // `home.php?…&username=` was not a reliable profile address on its skin, so a name-only row
+  // (a personal list's last poster) could come back without a UID or a face.
+  const path = site === "chiphell"
+    ? uid ? `space-uid-${uid}.html` : `space-username-${encodeURIComponent(name)}.html`
+    : "space.php";
+  const html = await request("GET", path, {
+    query: site === "chiphell" ? undefined : [["username", name]],
     site,
   });
   const who = parseUser(html, name);

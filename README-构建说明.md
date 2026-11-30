@@ -1,7 +1,7 @@
-# DiscoveryOSX · 正式版源码（v1.3.0）
+# DiscoveryOSX · 正式版源码（v1.3.1）
 
 基于 zhang8686/DiscoveryOS-Android（nsh TSX 自绘运行时），整合 4D4Y 与 Chiphell 双站。
-正式版配置：包名 `com.Android.DiscoveryOSX`，应用名 `DiscoveryOSX`，versionName `1.3.0`，versionCode 160；
+正式版配置：包名 `com.Android.DiscoveryOSX`，应用名 `DiscoveryOSX`，versionName `1.3.1`，versionCode 161；
 签名沿用 v1.2.2-4 的发布证书（SHA-256 `7155e75f…2b07`，`F:/WorkBuddy/DiscoveryOS-release.jks`），可直接覆盖安装。
 
 ## 工具链（缺一不可）
@@ -26,9 +26,9 @@ python3 scripts/slim_apk.py ".nsh/out/DiscoveryOSX.apk" build/unsigned.apk
 zipalign -P 16 -f 4 build/unsigned.apk build/aligned.apk
 apksigner sign --ks <发布证书 DiscoveryOS-release.jks> --ks-key-alias discoveryos \
   --ks-pass pass:<发布证书密码> --v2-signing-enabled true --v3-signing-enabled true \
-  --out DiscoveryOSX-V1.3.0-release.apk build/aligned.apk
+  --out DiscoveryOSX-V1.3.1-release.apk build/aligned.apk
 apksigner verify 最终.apk
-python3 scripts/verify_apk_guard.py DiscoveryOSX-V1.3.0-release.apk
+python3 scripts/verify_apk_guard.py DiscoveryOSX-V1.3.1-release.apk
 ```
 正式版签名：发布证书 `DiscoveryOS-release.jks`（PKCS12），alias `discoveryos`，证书 SHA-256 `7155e75f…2b07`
 （**不随源码分发**，凭据在 `F:/WorkBuddy/DiscoveryOS-release-keystore.txt`）。

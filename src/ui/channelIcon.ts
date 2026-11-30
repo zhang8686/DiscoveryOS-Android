@@ -23,6 +23,21 @@ const EXACT = new Map<string, IconName>([
   ["Plain", "chat"],
   ["DC,NB", "headphones"],
   ["时事", "thought"],
+  // Chiphell's boards. The skin gives every row the same fallback bubble otherwise, which made
+  // the board manager look like a list of identical chats.
+  ["自由水世界2024", "bubble"],
+  ["交易区", "tag"],
+  ["电脑讨论(新)", "monitor"],
+  ["新品\"纽斯\"", "news"],
+  ["原创分享(新)", "pencil"],
+  ["家居", "home"],
+  ["相关讨论", "chat"],
+  ["勋章申请区", "medal"],
+  ["iGame Mini 桌搭\"小钢炮\"装机赛", "game"],
+  ["大恶魔的Blog", "pencil"],
+  ["建议意见及投诉", "mail"],
+  ["举报专区", "flag"],
+  ["活动区归档", "archive"],
 ]);
 
 const KEYWORDS: [string, IconName][] = [
@@ -38,6 +53,16 @@ const KEYWORDS: [string, IconName][] = [
   ["意欲", "thought"], ["电影", "thought"],
   ["吃喝", "bowl"], ["美食", "bowl"],
   ["Femme", "lipstick"],
+  ["水世界", "bubble"], ["水区", "bubble"],
+  ["电脑", "monitor"], ["硬件", "monitor"],
+  ["装机", "game"], ["桌搭", "game"],
+  ["新品", "news"], ["纽斯", "news"], ["新闻", "news"],
+  ["原创", "pencil"], ["分享", "pencil"], ["Blog", "pencil"],
+  ["家居", "home"], ["装修", "home"],
+  ["勋章", "medal"],
+  ["建议", "mail"], ["意见", "mail"],
+  ["投诉", "flag"], ["举报", "flag"],
+  ["归档", "archive"],
 ];
 
 /** The line icon for a channel, by its title. */

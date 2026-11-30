@@ -43,11 +43,12 @@ test("signed out, the board column shows only the sign-in invitation, no Favorit
 
 test("a narrow window opens on the boards pane, over a full-width body", async () => {
   const app = await signedInOpen();
-  // The folded rail hides the forum names to make room, but each forum's manage button stays
-  // visible — verified by its accessibility label rather than by text.
-  expect(app.layout("label:管理 4D4Y 论坛 板块")).not.toBeNull();
+  // The folded rail keeps the forum's short name and hides the manage icon: management is
+  // reachable only from the expanded column, through the sketch bubble itself.
+  expect(app.layout("id:board-heading-4d4y")).not.toBeNull();
+  expect(app.layout("label:管理 4D4Y 论坛 板块")).toBeNull();
   // The forum with no restored account is hidden altogether — no heading, no manage button.
-  expect(app.layout("label:管理 Chiphell 论坛 板块")).toBeNull();
+  expect(app.layout("id:board-heading-chiphell")).toBeNull();
   // Positive check that the boards pane is up; its text is always present in the host.
   expect(app.texts()).toContain("浏览版块与帖子");
 });
@@ -63,8 +64,8 @@ test("the expanded boards pane left-aligns the site title and shows the sketch m
   // The pane is full width here even though the window is narrow: the shell's rail flag is
   // width-based and used to hide the icon and centre the heading in this pane.
   expect(app.layout("id:board-manage-icon-4d4y")).not.toBeNull();
-  const heading = app.layout("label:管理 4D4Y 论坛 板块");
-  const title = app.layout("label:管理 4D4Y 论坛 板块 >> text:4D4Y");
+  const heading = app.layout("id:board-heading-4d4y");
+  const title = app.layout("id:board-heading-4d4y >> text:4D4Y");
   expect(heading).not.toBeNull();
   expect(title).not.toBeNull();
   // The 8 pt gap is the heading's own padding; the text starts at the column's left edge,
@@ -74,7 +75,7 @@ test("the expanded boards pane left-aligns the site title and shows the sketch m
 
 test("portrait steps from the boards pane to a list pane", async () => {
   const app = await signedInOpen();
-  expect(app.layout("label:管理 4D4Y 论坛 板块")).not.toBeNull();
+  expect(app.layout("id:board-heading-4d4y")).not.toBeNull();
   // The rail draws board icons without a text label, but every board row carries its
   // title as the accessibility label — press that instead of the old wide-pane text.
   await app.press("label:Buy & Sell 交易服务区");
@@ -104,10 +105,10 @@ test("portrait's panes step back with a right swipe", async () => {
   await app.press("label:Buy & Sell 交易服务区");
   expect(app.texts()).toContain("按回帖时间");
   await app.drag("label:Buy & Sell 交易服务区", { x: 120, y: 0 });
-  expect(app.layout("label:管理 4D4Y 论坛 板块")).not.toBeNull();
-  // The rail's manage button is the analog of the old wide "版块" title for the final swipe-back.
-  await app.drag("label:管理 4D4Y 论坛 板块", { x: 120, y: 0 });
-  expect(app.layout("label:管理 4D4Y 论坛 板块")).not.toBeNull();
+  expect(app.layout("id:board-heading-4d4y")).not.toBeNull();
+  // The forum heading is the analog of the old wide "版块" title for the final swipe-back.
+  await app.drag("id:board-heading-4d4y", { x: 120, y: 0 });
+  expect(app.layout("id:board-heading-4d4y")).not.toBeNull();
 });
 
 test("signed out with nothing saved, no channel error is shown", async () => {
@@ -165,7 +166,14 @@ test("the manage button opens the board picker, and a saved pick shows the board
 });
 
 test("the board column has no sorting or hiding controls, but picking still works", async () => {
-  const app = await signedInOpen();
+  // Open the full column: the manage bubble lives there, not in the folded rail.
+  const app = await signedInOpen({
+    storage: {
+      "discoveryos/vault": VAULT,
+      "visual:channel-picked": PICKED,
+      "visual:channels-collapsed": "0",
+    },
+  });
   expect(app.count("label:调整版块顺序")).toBe(0);
   expect(app.count("label:完成排序")).toBe(0);
   expect(app.count("label:隐藏这个板块")).toBe(0);
@@ -174,7 +182,10 @@ test("the board column has no sorting or hiding controls, but picking still work
   // A long press on a row used to drop into the arranging mode; it must no longer do so.
   await app.longPress("label:Buy & Sell 交易服务区");
   expect(app.count("label:完成排序")).toBe(0);
-  // The selected-board flow is untouched: the heading still opens the picker.
+  // The heading itself is not a pressable view now: the only management entry is the sketch
+  // bubble, and the heading remains a plain label above the board rows.
+  expect(app.layout("id:board-heading-4d4y")).not.toBeNull();
+  expect(app.count("label:管理 4D4Y 论坛 板块")).toBe(1);
   await app.press("label:管理 4D4Y 论坛 板块");
   expect(app.texts().some((t) => t.includes("板块管理"))).toBe(true);
 });

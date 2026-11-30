@@ -1,6 +1,7 @@
 import { expect, test } from "nsh/test";
 import { builtinChannels, withTodayCounts } from "./channels";
 import { parseChannelsChiphell, parseChannelsChiphellMobile } from "./parse";
+import { channelIcon } from "../ui/channelIcon";
 
 // `forum.php` as served (two boards of the 社区 page, one row each).
 const PAGE = `
@@ -92,4 +93,18 @@ test("the mobile Chiphell home page yields every board and its today count", () 
   expect(byId.get("315")!.newPosts).toBe(0);
   expect(byId.get("312")!.newPosts).toBe(1903);
   expect(byId.get("328")!.newPosts).toBe(100);
+});
+
+test("Chiphell boards get an icon that matches their name", () => {
+  expect(channelIcon("自由水世界2024")).toBe("bubble");
+  expect(channelIcon("交易区")).toBe("tag");
+  expect(channelIcon("电脑讨论(新)")).toBe("monitor");
+  expect(channelIcon('新品"纽斯"')).toBe("news");
+  expect(channelIcon("原创分享(新)")).toBe("pencil");
+  expect(channelIcon("家居")).toBe("home");
+  expect(channelIcon("勋章申请区")).toBe("medal");
+  expect(channelIcon("举报专区")).toBe("flag");
+  expect(channelIcon("活动区归档")).toBe("archive");
+  // 4d4y's own mappings are untouched.
+  expect(channelIcon("Discovery")).toBe("telescope");
 });

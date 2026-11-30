@@ -42,6 +42,8 @@ export type Post = {
   color?: string;
   uid?: string;
   author?: string;
+  /** The row's own avatar address, when the page prints one (CHH notices, some favorites). */
+  avatar?: string;
   at?: string;
   /** The reply count, when the page shows it (the user's own threads do not). */
   replies?: number;
@@ -226,11 +228,16 @@ export function parseChiphellSpaceList(html: string): Post[] {
     const num = /<td\b[^>]*class="[^"]*\bnum\b[^"]*"[^>]*>([\s\S]*?)<\/td>/i.exec(block)?.[1] ?? "";
     const forum = /<a\b[^>]*href="[^"]*forum-(\d+)-1\.html"[^>]*>([^<]*)<\/a>/i.exec(block);
     const at = /(\d{4}-\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2})/.exec(block)?.[1];
+    // Favorites print no author cell; when a row does carry a face or a numeric member link,
+    // keep it so the list can draw it without a profile lookup.
+    const avatar = avatarSrc(block);
+    const member = /<a\b[^>]*href="[^"]*space-(?:uid-|username-)[^"]*"[^>]*>([^<]+)<\/a>/i.exec(by || block);
     posts.push({
       id: tid,
       title,
-      uid: /space-(?:uid|username)-(\d+)\.html/i.exec(by)?.[1] ?? "",
-      author: htmlDecode(/<cite>\s*(?:<a\b[^>]*>)?([^<]+)/i.exec(by)?.[1] ?? "").trim() || undefined,
+      uid: /space-uid-(\d+)\.html/i.exec(by)?.[1] ?? /space-uid-(\d+)\.html/i.exec(block)?.[1] ?? "",
+      author: htmlDecode(/<cite>\s*(?:<a\b[^>]*>)?([^<]+)/i.exec(by)?.[1] ?? member?.[1] ?? "").trim() || undefined,
+      ...(avatar ? { avatar: htmlDecode(avatar) } : {}),
       at,
       lastReplyAt: at,
       replies: Number(/<a\b[^>]*>\s*(\d+)\s*<\/a>/i.exec(num)?.[1]) || 0,
@@ -642,6 +649,12 @@ export function parseSpaceNotices(html: string): Post[] {
     const author = /space-(?:uid|username)-[\d%]+\.html"[^>]*>([^<]+)</.exec(body)?.[1]
       ?? /mod=space&(?:amp;)?uid=\d+"[^>]*>([^<]+)</.exec(body)?.[1]
       ?? "";
+    // The row opens with the sender's face and links their space by uid; both are already on
+    // this page, so the list can draw the face without a second profile request.
+    const uid = /space-uid-(\d+)\.html/i.exec(row)?.[1]
+      ?? /[?&](?:amp;)?uid=(\d+)/i.exec(row)?.[1]
+      ?? "";
+    const avatar = avatarSrc(row);
     // The row's own sentence, without the trailing 查看 link and without the removed time.
     const text = htmlToText(body)
       .replace(/\s*\n\s*/g, " ")
@@ -657,6 +670,8 @@ export function parseSpaceNotices(html: string): Post[] {
       id: tid,
       title: text.slice(0, 90) || "有新提醒",
       author: author ? htmlDecode(author).trim() : "提醒",
+      ...(uid ? { uid } : {}),
+      ...(avatar ? { avatar: htmlDecode(avatar) } : {}),
       at,
       lastReplyAt: at,
       replies: 0,
@@ -921,9 +936,25 @@ export function parseUser(html: string, name: string): Author | undefined {
   return { id: uid, name, avatar: avatar ? htmlDecode(avatar) : "" };
 }
 
-/** The first `class="user_avatar"` image inside `scope`. */
+/** The first image in `scope` that is a member's face (its class, or an avatar path). */
+function avatarSrc(scope: string): string | undefined {
+  for (const m of scope.matchAll(/<img\b[^>]*>/gi)) {
+    const tag = m[0];
+    if (!/\buser_avatar\b/i.test(tag) && !/\/?data\/avatar\//i.test(tag)) continue;
+    const src = /\bsrc="([^"]+)"/i.exec(tag)?.[1];
+    if (src) return src;
+  }
+  return undefined;
+}
+
+/** The first `class="user_avatar"` image inside `scope`, whatever the attributes' order. */
 function avatarImage(scope: string): string | undefined {
-  return /<img\b(?=[^>]*\bclass="[^"]*\buser_avatar\b[^"]*")[^>]*\bsrc="([^"]+)"/i.exec(scope)?.[1];
+  for (const m of scope.matchAll(/<img\b[^>]*>/gi)) {
+    if (!/\bclass="[^"]*\buser_avatar\b/i.test(m[0])) continue;
+    const src = /\bsrc="([^"]+)"/i.exec(m[0])?.[1];
+    if (src) return src;
+  }
+  return undefined;
 }
 
 /**
@@ -1427,6 +1458,48 @@ function firstAttachmentUrl(html: string): string | undefined {
   return undefined;
 }
 
+/** The name a picture goes by, whatever size or copy it was saved as: `x.jpg`, `x.jpg.thumb.jpg`
+ *  and `x-300x200.jpg` are one name (`x`). Case and a cache-busting query are no part of it either.
+ *  Used to tell that an attachment and a picture already drawn in the post are the same picture. */
+function pictureStem(name: string): string {
+  let file = name.split(/[?#]/)[0].split("/").pop() ?? "";
+  try { file = decodeURIComponent(file); } catch {  }
+  // Layered suffixes (`x.jpg.thumb.jpg`) need more than one pass.
+  for (let round = 0; round < 3; round++) {
+    const before = file;
+    file = file
+      .replace(/\.(?:jpe?g|png|gif|webp|bmp)$/i, "")
+      .replace(/!small$/i, "")
+      .replace(/[-_.](?:thumb|thumbnail|small|preview|mini)$/i, "")
+      .replace(/[-_]\d{2,4}x\d{2,4}$/i, "");
+    if (file === before) break;
+  }
+  return file.trim().toLowerCase();
+}
+
+/** A name that claims to be a picture (an attachment's link text does, a download label does not). */
+const PICTURE_NAME = /\.(?:jpe?g|png|gif|webp|bmp)(?:$|[?#])/i;
+
+/** Whether the attachment `block` links is already among the pictures drawn in `html`.
+ *
+ *  Discuz marks an inserted picture `aimg_<aid>`, which is the first test. 4d4y's Discuz! 7.2 skin
+ *  writes the picture as `<a href="javascript:;"><img onclick="zoom(this, …)">`, and `fixImages`
+ *  unwraps that script link — the mark goes with it, the picture stays. The block's own file name
+ *  is then the only thing tying the two together, so it is compared with the pictures above the
+ *  block. Without either test the post drew the same picture twice (once inline, once from its
+ *  attachment line), and the viewer stepped from a picture onto a copy of itself: a sideways swipe
+ *  looked like it had not moved and had to be repeated. */
+function drawnPicture(html: string, block: string): boolean {
+  const name = attachmentLinks(block)[0]?.name ?? "";
+  if (!PICTURE_NAME.test(name)) return false;
+  const stem = pictureStem(name);
+  if (!stem) return false;
+  for (const m of html.matchAll(/<img\b[^>]*\bsrc="([^"]+)"/gi)) {
+    if (pictureStem(htmlDecode(m[1])) === stem) return true;
+  }
+  return false;
+}
+
 /** A picture that fills the column and opens its own picture on a press, as `fixImages` draws one. */
 function pictureBlock(url: string): string {
   const src = escapeAttr(absoluteUrl(url, hostBase()));
@@ -1449,7 +1522,7 @@ function anchorsToPictures(html: string, isPicture: (url: string) => boolean): s
  * the attachment — nothing to look at. Such a block, and a bare link to the same, becomes the
  * picture. `isPicture` answers whether an attachment at that address is a picture the app can
  * load (see `attachPictures`), so a file stays the download it was; a picture the post already
- * shows (`aimg_<id>`) is left alone, never drawn twice.
+ * shows (marked `aimg_<id>`, or named the same as one drawn above) is left alone, never drawn twice.
  *
  * Run last, on the HTML the text view draws: the addresses are absolute by then.
  */
@@ -1465,7 +1538,8 @@ export function showAttachedPictures(html: string, isPicture: (url: string) => b
     const block = html.slice(start, end);
     const url = firstAttachmentUrl(block);
     const id = attachmentId(block);
-    const shown = id ? html.includes(`aimg_${id}`) : false;
+    // Shown already: marked `aimg_<aid>` by Discuz, or named the same as a picture drawn above.
+    const shown = (id ? html.includes(`aimg_${id}`) : false) || drawnPicture(out, block);
     out += url && !shown && isPicture(url) ? pictureBlock(url) : block;
     at = end;
   }
