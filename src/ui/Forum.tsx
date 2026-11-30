@@ -1,5 +1,5 @@
 import { BackHandler } from "nsh/mobile";
-import { cleanup, computed, createAnimatedValue, createMotion, effect, LayoutAnimation, lifecycle, Overlay, reduceMotion, type ViewRef, type ListRef, List, Scroll, signal, Storage, Text, untracked, View, windowSize, type JSX } from "nsh";
+import { cleanup, computed, createAnimatedValue, createMotion, effect, lifecycle, Overlay, reduceMotion, type ViewRef, type ListRef, List, Scroll, signal, Storage, Text, untracked, View, windowSize, type JSX } from "nsh";
 import { Dialog } from "nsh/base";
 import { hideThread, isHidden } from "./hiddenThreads";
 import { onEscape } from "./escape";
@@ -9,7 +9,8 @@ import { DEMO, clearReplyPageCache, loadBookmarks, loadChannels, loadMyReplies, 
 import { avatarUrlForUid } from "../discuz/avatarUrl";
 import { clearResolvedAvatars, userAvatar } from "../discuz/avatarCache";
 import { loadNoticeCounts, markNoticesRead } from "../discuz/notifications";
-import { cleanChannelTitle, mergePage, type Channel, type Post, type Reply, absolutize, fixDiscuzMarkup, fixImages, HOST_BASE } from "../discuz/parse";
+import { currentUser } from "../discuz/client";
+import { cleanChannelTitle, mergePage, type Channel, type Post, type Reply, absolutize, fixDiscuzMarkup, fixImages, hostBase } from "../discuz/parse";
 import { Thread } from "./Thread";
 import { NewThread } from "./NewThread";
 import { Conversation } from "./Conversation";
@@ -17,6 +18,7 @@ import { bodyPicturePx, clearWarmedAvatars, clearWarmedImages, warmAvatars, warm
 import { clearAttachedPictures } from "./attachPictures";
 import { LoadingBar } from "./LoadingBar";
 import { channelIcon } from "./channelIcon";
+import { SITES, SITE_ORDER, currentSite, onSiteChange, setCurrentSite, siteOfChannel, siteOfThread, type Site } from "../discuz/site";
 import { RefreshIcon, SidebarIcon } from "./icons";
 import { LineIcon, type IconName } from "./lineIcons";
 import { hint } from "./Hint";
@@ -35,17 +37,23 @@ import { channelsCollapsed, channelsRailed, foldSwipeIntent, FULL_WIDTH, RAIL_BE
 import { titleBar } from "./platform";
 import { animateSearchChange, SearchControl, TitleBar, titleBarShown, type SearchProps } from "./TitleBar";
 import { lateralSlide, M3, settleBack } from "./pageSlide";
+import { cardBackTarget, cardReturn } from "./cardReturn";
+import { hasPicked, pickedChannels, savePicked } from "./channelPicker";
+import { ChannelPickerSheet } from "./ChannelPickerSheet";
 
 function avatarName(p: Post): string | undefined {
   return p.author ?? p.lastReplyBy;
 }
 
 const avatarSignals = new Map<string, ReturnType<typeof signal<string>>>();
-function avatarSignal(name: string): ReturnType<typeof signal<string>> {
-  let s = avatarSignals.get(name);
+// The same member name can exist on both boards with a different face; key by site as well.
+const avatarKey = (name: string, site: Site) => site === "4d4y" ? name : `${site}:${name}`;
+function avatarSignal(name: string, site: Site = currentSite()): ReturnType<typeof signal<string>> {
+  const key = avatarKey(name, site);
+  let s = avatarSignals.get(key);
   if (!s) {
     s = signal("");
-    avatarSignals.set(name, s);
+    avatarSignals.set(key, s);
   }
   return s;
 }
@@ -53,37 +61,43 @@ const avatarPending = new Set<string>();
 const avatarQueue: string[] = [];
 let avatarActive = 0;
 const AVATAR_CONCURRENCY = 4;
-function resolveAvatarByName(name: string | undefined): void {
-  if (!name || avatarPending.has(name) || avatarSignal(name)() !== "") return;
-  avatarPending.add(name);
-  avatarQueue.push(name);
+
+function resolveAvatarByName(name: string | undefined, site: Site = currentSite()): void {
+  if (!name) return;
+  const key = avatarKey(name, site);
+  if (avatarPending.has(key) || avatarSignal(name, site)() !== "") return;
+  avatarPending.add(key);
+  avatarQueue.push(key);
   pumpAvatars();
 }
 function pumpAvatars(): void {
   while (avatarActive < AVATAR_CONCURRENCY && avatarQueue.length > 0) {
-    const name = avatarQueue.shift()!;
+    const key = avatarQueue.shift()!;
     avatarActive++;
-    userAvatar(name)
+    const [site, ...rest] = key.startsWith("chh:") ? ["chiphell" as Site, key.slice(4)] : ["4d4y" as Site, key];
+    const name = rest.join("");
+    userAvatar(name, site)
       .then((url) => {
-        avatarSignal(name).set(url ?? "");
+        avatarSignal(name, site).set(url ?? "");
         // The lookup ends where the row begins: fetch the face itself now, so the row that draws
         // it finds the bytes in the cache instead of starting a second round trip.
         if (url) warmAvatars([url], 1);
       })
-      .catch(() => avatarSignal(name).set(""))
-      .finally(() => { avatarPending.delete(name); avatarActive--; pumpAvatars(); });
+      .catch(() => avatarSignal(name, site).set(""))
+      .finally(() => { avatarPending.delete(key); avatarActive--; pumpAvatars(); });
   }
 }
 
 /** A row's avatar URL: by uid when known, else by the poster's name once resolved. */
 function avatarFor(p: Post): string | undefined {
-  return avatarUrlForUid(p.uid) ?? avatarOfName(avatarName(p));
+  const site = siteOfThread(p.id);
+  return avatarUrlForUid(p.uid, site) ?? avatarOfName(avatarName(p), site);
 }
 
 /** The picture resolved for `name` (a row without a uid), `undefined` until it arrives. */
-function avatarOfName(name: string | undefined): string | undefined {
+function avatarOfName(name: string | undefined, site: Site = currentSite()): string | undefined {
   if (!name) return undefined;
-  return avatarSignal(name)() || undefined;
+  return avatarSignal(name, site)() || undefined;
 }
 
 /** A count in short form: 999 stays, 2389 reads as "2.4k". */
@@ -108,9 +122,9 @@ function warmAvatarNames(ps: Post[]): void {
     for (const p of ps) {
       // A row with a uid needs no lookup — its face address is already known, so it is fetched
       // now (a screenful at most), before the row that draws it exists.
-      const byUid = avatarUrlForUid(p.uid);
+      const byUid = avatarUrlForUid(p.uid, siteOfThread(p.id));
       if (byUid) faces.push(byUid);
-      else resolveAvatarByName(avatarName(p));
+      else resolveAvatarByName(avatarName(p), siteOfThread(p.id));
     }
     warmAvatars(faces, AVATAR_EAGER_ROWS);
   });
@@ -120,9 +134,9 @@ function onRowsViewable(info: { viewableItems: { item: ListRow }[] }): void {
     const faces: string[] = [];
     for (const v of info.viewableItems) {
       if (v.item.kind !== "post") continue;
-      const byUid = avatarUrlForUid(v.item.post.uid);
+      const byUid = avatarUrlForUid(v.item.post.uid, siteOfThread(v.item.post.id));
       if (byUid) faces.push(byUid);
-      else resolveAvatarByName(avatarName(v.item.post));
+      else resolveAvatarByName(avatarName(v.item.post), siteOfThread(v.item.post.id));
       // The row is on screen, so it is a tap away: fetching its first reply page now is what makes
       // the tap open at once instead of waiting on the network (see `warmThreadPage`).
       warmThreadPage(v.item.post.id);
@@ -187,7 +201,7 @@ function warmPagePictures(replies: Reply[]): void {
   const px = bodyPicturePx();
   const urls: string[] = [];
   for (const r of replies) {
-    for (const m of absolutize(fixDiscuzMarkup(fixImages(r.body, px)), HOST_BASE).matchAll(/<img\b[^>]*\bsrc="([^"]+)"/gi)) {
+    for (const m of absolutize(fixDiscuzMarkup(fixImages(r.body, px)), hostBase()).matchAll(/<img\b[^>]*\bsrc="([^"]+)"/gi)) {
       if (m[1]) urls.push(m[1]);
       if (urls.length >= 8) break;
     }
@@ -256,6 +270,22 @@ const MY_THREADS_KEY = "my-threads";
 const MY_REPLIES_KEY = "my-replies";
 const MESSAGES_KEY = "messages";
 const NOTICES_KEY = "notices";
+let personalSiteWired = false;
+// The forum the personal list on screen belongs to. A personal list is opened either from the
+// account card (which names its site) or from the column, and it keeps that site until it is
+// replaced: the app's "current site" is shared with background loads (a notices poll used to
+// leave it on 4d4y), so reading it at fetch time showed the other board's rows.
+const listSite = signal<Site>("4d4y");
+// 4d4y keeps the historic keys so cached lists survive the upgrade; CHH gets its own buckets.
+const personalKey = (base: string, site: Site) => site === "4d4y" ? base : `${site}:${base}`;
+const favoritesKey = () => personalKey(FAVORITES_KEY, listSite());
+const myThreadsKey = () => personalKey(MY_THREADS_KEY, listSite());
+const myRepliesKey = () => personalKey(MY_REPLIES_KEY, listSite());
+const messagesKey = () => personalKey(MESSAGES_KEY, listSite());
+const noticesKey = () => personalKey(NOTICES_KEY, listSite());
+const loadFavorites = (page: number) => loadBookmarks(page, listSite());
+const loadThreads = (page: number) => loadMyThreads(page, listSite());
+const loadOwnReplies = (page: number) => loadMyReplies(page, listSite());
 /** A board's list order: by its threads' start time, or by their last reply (the default). */
 type SortOrder = "dateline" | "lastpost";
 
@@ -376,44 +406,15 @@ function ChannelRow(props: {
   channel: Channel;
   selected: () => boolean;
   railed: () => boolean;
-  delay: number;
   onPress: () => void;
-  sorting: () => boolean;
-  /** Kept out of the column; drawn dimmed while arranging, where the eye brings it back. */
-  hiddenBoard?: boolean;
-  onToggleHidden?: () => void;
-  onLongPress: () => void;
-  onDragStart: (y: number) => void;
-  onDragMove: (y: number) => void;
-  onDragEnd: () => void;
 }) {
-  // Touch devices have no hover and no entrance transition: 19 channel rows
-  // each owning two animated values, a motion and an effect made the sidebar
-  // visibly janky. Selection and dragging are plain static styles now.
+  // Touch devices have no hover and no entrance transition: a row owns no animated values —
+  // selection is a plain static style, which kept the long sidebar from visibly janking.
   const c = props.channel;
   const pillWidth = Math.min(22, Math.ceil(compactCount(c.newPosts).length * 5.2) + 4);
-  const sorting = props.sorting;
   return (
     <View
-      onPress={sorting() ? undefined : props.onPress}
-      // No long press while arranging: a long-pressable row lets the system's drag
-      // enhancement take the gesture over, which cuts a drag off after the first move.
-      onLongPress={sorting() ? undefined : props.onLongPress}
-      onStartShouldSetResponder={sorting() ? () => false : undefined}
-      onMoveShouldSetResponder={sorting() ? (e: any, g: any) => {
-        // `g.y0` is the gesture's start; without it, the event's own page is the best start.
-        props.onDragStart(g?.y0 ?? e?.nativeEvent?.pageY ?? e?.pageY ?? 0);
-        return true;
-      } : undefined}
-      onResponderGrant={sorting() ? () => true : undefined}
-      onResponderMove={sorting() ? (e: any) => {
-        // The pointer is under `nativeEvent`; older shapes put it on the event itself. Read
-        // all of them, so a drag is never fed `undefined` (which used to become NaN).
-        const y = e?.pageY ?? e?.nativeEvent?.pageY ?? e?.nativeEvent?.touches?.[0]?.pageY;
-        if (typeof y === "number") props.onDragMove(y);
-      } : undefined}
-      onResponderRelease={sorting() ? () => props.onDragEnd() : undefined}
-      onResponderTerminate={sorting() ? () => props.onDragEnd() : undefined}
+      onPress={props.onPress}
       accessibilityLabel={c.title}
       style={{
         minHeight: 36, justifyContent: "center",
@@ -425,7 +426,6 @@ function ChannelRow(props: {
       {props.railed() ? (
         <View>
           <View><LineIcon name={channelIcon(c.title)} size={17} /></View>
-          {sorting() ? <LineIcon name="grip" size={12} /> : null}
           {c.newPosts > 0 ? (
             <View style={{ position: "absolute", top: -4, left: 6, width: pillWidth, height: 13,
                            borderRadius: 6.5, overflow: "hidden", backgroundColor: palette().surface }}>
@@ -436,25 +436,12 @@ function ChannelRow(props: {
           ) : null}
         </View>
       ) : (
-        <View style={{ flexDirection: "row", alignItems: "center", gap: sorting() ? 4 : 6 }}>
-          {sorting() ? <LineIcon name="grip" size={12} /> : null}
-          <View style={{ width: sorting() ? 18 : 20, alignItems: "center" }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <View style={{ width: 20, alignItems: "center" }}>
             <LineIcon name={channelIcon(c.title)} size={17} />
           </View>
-          <Text style={{ fontSize: displaySettings().board, color: props.hiddenBoard ? palette().muted : palette().text, flex: 1, numberOfLines: 1 }}>{cleanChannelTitle(c.title) || `板块 ${c.id}`}</Text>
-          {/* The eye only appears while arranging: it hides a board from the column, or brings
-              a dimmed one back. Nothing else is taken from the title's width. */}
-          {sorting() ? (
-            <View
-              onPress={props.onToggleHidden}
-              accessibilityLabel={props.hiddenBoard ? "显示这个板块" : "隐藏这个板块"}
-              style={{ width: 26, height: 28, alignItems: "center", justifyContent: "center",
-                       borderRadius: 5, backgroundColor: palette().surface }}
-            >
-              <LineIcon name={props.hiddenBoard ? "eyeOff" : "eye"} size={15} />
-            </View>
-          ) : null}
-          {!sorting() && c.newPosts > 0 ? <Text style={{ fontSize: 12, color: palette().muted }}>{compactCount(c.newPosts)}</Text> : null}
+          <Text style={{ fontSize: displaySettings().board, color: palette().text, flex: 1, numberOfLines: 1 }}>{cleanChannelTitle(c.title) || `板块 ${c.id}`}</Text>
+          {c.newPosts > 0 ? <Text style={{ fontSize: 12, color: palette().muted }}>{compactCount(c.newPosts)}</Text> : null}
         </View>
       )}
     </View>
@@ -466,9 +453,26 @@ function ChannelRow(props: {
 export function Forum(props: {
   footer?: (compact: boolean) => JSX.Element;
   user: () => string | null;
-  onSignInNeeded?: () => void;
-  /** The forum hands its 提醒 / 短消息 openers up, so the account card can call them directly. */
-  onActions?: (api: { openNotices: () => void; openMessages: () => void }) => void;
+  /** Whether a given forum has a signed-in account. The column shows only the forums the reader
+   *  is signed in to; the shell owns the per-site identities. */
+  signedInForSite: (site: Site) => boolean;
+  /** Opens the sign-in flow, optionally on a named site's account. */
+  onSignInNeeded?: (site?: Site) => void;
+  /** The forum hands its 提醒 / 短消息 / 收藏 / 我的主题 / 我的回复 openers up, so the account
+   *  card can call them directly: those five lists belong to this column, not to the card. */
+  onActions?: (api: {
+    openNotices: (site: Site) => void;
+    openMessages: (site: Site) => void;
+    openFavorites: (site: Site) => void;
+    openMine: (site: Site) => void;
+    openReplies: (site: Site) => void;
+  }) => void;
+  /** The forum under the board being read, or null off a board (a personal list, a search, the
+   *  empty state). The shell's 用户 button wears that board's face while a board is open. */
+  onBoardSite?: (site: Site | null) => void;
+  /** Opens the account card again: a personal list opened from that card steps back to it, on the
+   *  same forum the card was opened for. */
+  onReturnToCard?: (site?: Site) => void;
   /** Where the forum reports its unread notice count, for the avatar's red dot. */
   noticesUnread?: { set(value: number): void };
   /** The same for private messages, so the account card's 短消息 button carries a dot too. */
@@ -515,12 +519,8 @@ export function Forum(props: {
   const searchFocusTick = signal(0);
   // The shortcut list (`?`), open over the window. Its keys work with or without a thread open.
   const shortcutsOpen = signal(false);
-  // Channels with no new posts sit under More. More opens as a menu; the channel the user
-  // picks from it is pinned into the list until another channel opens.
-  const moreOpen = signal(false);
-  // The list shows every board the user keeps; which ones those are is set with the eye in
-  // arranging mode. There is no fixed cut and no "show more" fold to expand.
-  // Sort and pinned controls are used rarely: one small chip folds them away.
+  // The list shows every board the user keeps; which ones those are is set in the board
+  // picker. Sort and pinned controls are used rarely: one small chip folds them away.
   const filtersOpen = signal(false);
   Storage.getItem("visual:filters-open").then((v) => {
     if (v === "0" || v === "1") filtersOpen.set(v === "1");
@@ -566,177 +566,24 @@ export function Forum(props: {
       noticeUnread.set(0);
       return;
     }
-    const counts = await loadNoticeCounts();
+    const counts = await loadNoticeCounts(currentSite());
     if (!counts) return; // keep whatever we had: no badge flashing to zero
     if (counts.pm >= 0) pmUnread.set(counts.pm);
     if (counts.notice >= 0) noticeUnread.set(counts.notice);
   }
 
-  // Touch arrangement: the user's channel order, remembered between launches.
-  const channelOrder = signal<string[]>([]);
-  Storage.getItem("visual:channel-order").then((v) => {
-    if (!v) return;
-    try {
-      const ids = JSON.parse(v) as unknown;
-      if (Array.isArray(ids)) channelOrder.set(ids.filter((x): x is string => typeof x === "string"));
-    } catch { /* a stale value simply falls back to the forum's own order */ }
-  }).catch(() => undefined);
-  const sortingMode = signal(false);
+  // The forum whose board-management card is open (null = closed). The card lists that forum's
+  // boards for picking; it is only reachable from a signed-in forum's heading.
+  const pickerSite = signal<Site | null>(null);
   // The thread a long press asked to hide; the confirm dialog shows while this is set.
   const pendingHide = signal<Post | null>(null);
-  // A drag keeps its state in plain variables and never touches anything the channel list
-  // rebuilds: the order, or a per-row highlight, used to regenerate the rows mid-drag and the
-  // responder died with them after the first move. The slot is shown by one small label that
-  // the list does not read, and the board is moved once, on release.
-  const dragSlot = signal<number | null>(null);
-  let dragSession: {
-    id: string; from: number; at: number; target: number;
-    /** The slots this row may take: its own group's span (shown rows / hidden rows). */
-    min: number; max: number;
-  } | null = null;
-  // Row height (36) plus the list's 2 pt gap.
-  const ROW_STEP = 38;
-  // The board column's scroller. While arranging every row drags on touch, so the list cannot
-  // be swiped to reach the hidden block at its end: these two buttons scroll it instead.
-  let boardScroll: any = null;
-  let boardOffsetY = 0;
-  function scrollBoards(delta: number) {
-    const to = Math.max(0, boardOffsetY + delta);
-    boardScroll?.scrollTo?.({ y: to, animated: true });
-  }
-
-  /** Channels in the user's order; channels never arranged yet stay at the end. */
-  const orderedChannels = () => {
-    const all = channels() ?? [];
-    const order = channelOrder();
-    if (order.length === 0) return all;
-    const rank = new Map(order.map((id, i) => [id, i]));
-    return [...all].sort((a, b) => {
-      const ra = rank.get(a.id) ?? 10000 + all.indexOf(a);
-      const rb = rank.get(b.id) ?? 10000 + all.indexOf(b);
-      return ra - rb;
-    });
-  };
-  const currentOrder = () => orderedChannels().map((c) => c.id);
-  function persistOrder(ids: string[]) {
-    channelOrder.set(ids);
-    Storage.setItem("visual:channel-order", JSON.stringify(ids)).catch(() => undefined);
-  }
-  function moveChannelTo(id: string, to: number) {
-    // Arranging works on the grouped list (shown first, hidden last), so a drop lands where
-    // the row was shown; every other path uses the plain order.
-    const ids = sortingMode() ? arrangedIds() : currentOrder();
-    const from = ids.indexOf(id);
-    if (from < 0 || to < 0 || to >= ids.length || from === to) return;
-    ids.splice(from, 1);
-    ids.splice(to, 0, id);
-    persistOrder(ids);
-  }
-
-  // Boards the user chose to keep out of the column. They keep their place in the order, and
-  // arranging still shows them (dimmed) so they can be brought back with the same control.
-  const hiddenChannelIds = signal<string[]>([]);
-  Storage.getItem("visual:channel-hidden").then((v) => {
-    if (!v) return;
-    try {
-      const ids = JSON.parse(v) as unknown;
-      if (Array.isArray(ids)) hiddenChannelIds.set(ids.filter((x): x is string => typeof x === "string"));
-    } catch { /* a stale value simply shows every board */ }
-  }).catch(() => undefined);
-  const isChannelHidden = (id: string) => hiddenChannelIds().includes(id);
-  /** The boards the column draws; hidden ones are left out unless the user is arranging. */
-  const visibleChannels = () => {
-    const out = hiddenChannelIds();
-    const all = orderedChannels();
-    return out.length === 0 ? all : all.filter((c) => !out.includes(c.id));
-  };
-  /** Brings every board back at once — the way out if a board was hidden by mistake. */
-  function showAllHiddenChannels() {
-    hiddenChannelIds.set([]);
-    Storage.setItem("visual:channel-hidden", "[]").catch(() => undefined);
-    animateListChange();
-  }
-  function toggleChannelHidden(id: string) {
-    const cur = hiddenChannelIds();
-    let next: string[];
-    if (cur.includes(id)) {
-      next = cur.filter((x) => x !== id);
-    } else {
-      // One board must stay on screen, or the column would have nothing to open.
-      if (visibleChannels().length <= 1) {
-        notify("arrange", "至少要保留一个板块。");
-        return;
-      }
-      next = [...cur, id];
-    }
-    hiddenChannelIds.set(next);
-    Storage.setItem("visual:channel-hidden", JSON.stringify(next)).catch(() => undefined);
-    animateListChange();
-  }
-  function toggleSortingMode() {
-    const next = !sortingMode();
-    sortingMode.set(next);
-    if (next) {
-      notify("arrange", "拖动可调整顺序；点行末的眼睛隐藏板块，再点一下恢复。点「完成」结束。");
-    } else {
-      // A drag cannot outlive arranging: drop anything it left behind.
-      dragSession = null;
-      dragSlot.set(null);
-    }
-  }
-  // The width of the stack of icons, which decides how many fit.
-  const stackWidth = signal(0);
-  // The rows of the open stack, as the overlay that collapses it is anchored to.
-  const listAnchor = signal<ViewRef | null>(null);
-  const STACK_ICON = 26;
-  // The distance between icons: wider in the full column, kept in the rail where space is short.
-  const stackStep = () => (railed() ? 12 : 18);
-  // While arranging, hidden boards sink to the bottom. Mixed in with the others they ended up
-  // under the personal entries' bar, where their eye could never be reached; grouped at the
-  // end they are always a short scroll away. Shown boards keep their own order above them.
-  const arrangingGroups = () => {
-    const all = orderedChannels();
-    const off = new Set(hiddenChannelIds());
-    return {
-      shown: all.filter((c) => !off.has(c.id)),
-      hidden: all.filter((c) => off.has(c.id)),
-    };
-  };
-  const arrangedIds = () => {
-    const g = arrangingGroups();
-    return [...g.shown, ...g.hidden].map((c) => c.id);
-  };
-  // Every board the user keeps is listed, in their order. Which ones appear is their own call
-  // (the eye while arranging) — there is no fixed "first four" any more.
-  const listed = () => {
-    if (sortingMode()) {
-      const g = arrangingGroups();
-      return [...g.shown, ...g.hidden];
-    }
-    return visibleChannels();
-  };
-  // Nothing is folded away, so there is never a "more" stack to fill.
-  const hidden = (): Channel[] => [];
-
-  // Opening or closing More, and pinning a channel, fades the list's change. Only
-  // opacity is animated: moving 19 rows with a layout animation dropped frames on
-  // tablets, while a compositor-only fade stays smooth and avoids a hard jump.
-  // Touch targets still react at once — no position or size is ever animated.
-  function animateListChange() {
-    if (reduceMotion()) return;
-    const curve = { type: "easeInEaseOut" as const };
-    LayoutAnimation.configureNext({
-      duration: 220,
-      update: { ...curve, property: "opacity" },
-      create: { ...curve, property: "opacity" },
-      delete: { ...curve, property: "opacity" },
-    });
-  }
+  // The board column lists the forum's own boards in their published order. Which of them
+  // appear is decided by the board picker, not by hiding or dragging rows in the column.
+  const listed = (): Channel[] => channels() ?? [];
   // The Android back key: close the most recent overlay first, then step out
   // of the open thread, and only then let the system exit the app.
   try {
     BackHandler.on("press", () => {
-      if (moreOpen()) { collapseMore(); return true; }
       if (searchTerm() !== null || searchOpen()) { closeSearch(); return true; }
       // Portrait's ladder steps back one rung: list → boards → away.
       if (portraitPane() !== null) { paneBack(); return true; }
@@ -749,17 +596,6 @@ export function Forum(props: {
       return false;
     });
   } catch { /* desktop preview has no back key */ }
-
-  function toggleMore() {
-    animateListChange();
-    moreOpen.set(!moreOpen());
-  }
-  // Going to any other channel or list closes More; picking from More keeps it open.
-  function collapseMore() {
-    if (!moreOpen()) return;
-    animateListChange();
-    moreOpen.set(false);
-  }
 
   // The place saved by the last run, read once; it is applied once, after the
   // channel list first loads, and only if the user has not picked a place since.
@@ -915,18 +751,38 @@ export function Forum(props: {
 
   /** Steps back one rung of the portrait ladder. */
   function paneBack() {
+    // A 4d4y list opened from the account card steps back to that card — the level it was opened
+    // from. A Chiphell list instead stops on the home screen: re-opening CHH's card raced the
+    // board-column rebuild its own list triggers and showed the other forum's account (串台),
+    // so it deliberately opens no card. Both step the pane back to the boards first.
+    const fromCard = cardReturn();
+    if (fromCard) cardReturn.set(null);
+    const backTo = cardBackTarget(fromCard);
+    // CHH source only: drop the personal-list flags as we leave, so no later site change can
+    // re-open the list on the other forum. The site-change listener below keys off exactly
+    // these flags; leaving them set is what let a CHH list's back-refresh re-open it on 4d4y
+    // and then on CHH again. 4d4y keeps its flags and its whole return path untouched.
+    if (fromCard === "chiphell") {
+      favorites.set(false);
+      mine.set(false);
+      replies.set(false);
+      messages.set(false);
+      noticesOpen.set(false);
+      history.set(false);
+    }
     const pane = portraitPane();
     if (pane === "list") {
       paneOpenedAt = Date.now();
       portraitPane.set("boards");
       // The board column refreshes its unread counts when it comes back.
       void reloadChannels(true);
-      return;
+    } else {
+      // A tap/back-key exit leaves to the left; a successful right swipe overrides this to the
+      // right so the pane keeps going the way the finger moved.
+      paneExitRight = false;
+      portraitPane.set(null);
     }
-    // A tap/back-key exit leaves to the left; a successful right swipe overrides this to the
-    // right so the pane keeps going the way the finger moved.
-    paneExitRight = false;
-    portraitPane.set(null);
+    if (backTo) setTimeout(() => props.onReturnToCard?.(backTo), 80);
   }
   /** Shows a pane over the body; only portrait has panes. */
   function showPane(pane: "list" | "boards") {
@@ -945,32 +801,13 @@ export function Forum(props: {
     saveLastPlace({ channel: favorites() || mine() || replies() || messages() || noticesOpen() || history() ? null : channel(), thread: thread() });
   }
 
-  function restorePlace(list: Channel[]) {
+  function restorePlace(_list: Channel[]) {
     if (placeRestored) return;
     placeRestored = true;
-    // Portrait opens on the board column (the first rung), not on the thread read last time;
-    // landscape keeps restoring the place, since all three columns are on screen there.
-    if (panesNow) return;
-    const nothingOpen = () => !favorites() && !mine() && !replies() && !messages() && !noticesOpen() && !history() && !channel() && !searchTerm() && !composing();
-    savedPlace.then((place) => {
-      const saved = place?.channel;
-      const found = saved ? list.find((c) => c.id === saved.id) : undefined;
-      // The cached first page may already have put this board on screen: refresh it rather than
-      // treating it as "something else is open".
-      const cachedBoardOpen = () => !!found && channel()?.id === found.id;
-      if (found && (nothingOpen() || cachedBoardOpen())) {
-        openChannel(found);
-        if (place?.thread) {
-          thread.set(place.thread);
-          savePlace();
-        }
-        return;
-      }
-      // Nothing to restore (a first run, or the last place was a list): open the first board.
-      // Otherwise the thread column opens on "选择一个版块" with nothing to pick from in portrait,
-      // where the board column is out of the row until the drawer opens.
-      if (nothingOpen() && list.length > 0) openChannel(list[0]);
-    });
+    // A cold start opens on the board column and the empty-state mark, never on the board read
+    // last time; History is how a reader goes back to something they had. Nothing is opened here
+    // by design: the first screen is the column itself.
+    return;
   }
 
   let loadingMore = false;
@@ -1049,7 +886,7 @@ export function Forum(props: {
           saveListCache();
         }
         // The favorites loaded so far are saved, and saved favorites the list has dropped are pruned.
-        if (key === FAVORITES_KEY) reconcileFavorites(merged.items, !merged.more);
+        if (key === favoritesKey()) reconcileFavorites(merged.items, !merged.more);
         page.set(n);
         // A search with hits is done: its field hides, and the results and the header stay.
         if (n === 1 && list.length > 0 && key === searchKey(searchTerm() ?? "")) {
@@ -1135,13 +972,13 @@ export function Forum(props: {
     }
     // Favorites page the same way as a channel: the next page of the favorites.
     if (favorites()) {
-      fetchList((p) => loadBookmarks(p), page() + 1, FAVORITES_KEY, begin());
+      fetchList(loadFavorites, page() + 1, favoritesKey(), begin());
     } else if (mine()) {
-      fetchList((p) => loadMyThreads(p), page() + 1, MY_THREADS_KEY, begin());
+      fetchList(loadThreads, page() + 1, myThreadsKey(), begin());
     } else if (replies()) {
-      fetchList((p) => loadMyReplies(p), page() + 1, MY_REPLIES_KEY, begin());
+      fetchList(loadOwnReplies, page() + 1, myRepliesKey(), begin());
     } else if (messages()) {
-      fetchList((p) => loadPmUsers(p), page() + 1, MESSAGES_KEY, begin());
+      fetchList((p) => loadPmUsers(p, listSite()), page() + 1, messagesKey(), begin());
     } else if (channel()) {
       const c = channel()!;
       fetchList((p) => loadPosts(c.id, p, sortFor(c.id)), page() + 1, forumKey(c.id), begin());
@@ -1174,9 +1011,9 @@ export function Forum(props: {
     fetchList(load, 1, key);
   }
 
-  function showFavorites() {
+  function showFavorites(site: Site = currentSite()) {
+    listSite.set(site);
     composing.set(false);
-    collapseMore();
     searchTerm.set(null);
     searchOpen.set(false);
     pinned.set(null);
@@ -1188,13 +1025,13 @@ export function Forum(props: {
     history.set(false);
     channel.set(null);
     thread.set(null);
-    openList(FAVORITES_KEY, (p) => loadBookmarks(p));
+    openList(favoritesKey(), loadFavorites);
     savePlace();
   }
 
-  function showMine() {
+  function showMine(site: Site = currentSite()) {
+    listSite.set(site);
     composing.set(false);
-    collapseMore();
     searchTerm.set(null);
     searchOpen.set(false);
     mine.set(true);
@@ -1205,13 +1042,13 @@ export function Forum(props: {
     history.set(false);
     channel.set(null);
     thread.set(null);
-    openList(MY_THREADS_KEY, (p) => loadMyThreads(p));
+    openList(myThreadsKey(), loadThreads);
     savePlace();
   }
 
-  function showReplies() {
+  function showReplies(site: Site = currentSite()) {
+    listSite.set(site);
     composing.set(false);
-    collapseMore();
     searchTerm.set(null);
     searchOpen.set(false);
     replies.set(true);
@@ -1222,14 +1059,14 @@ export function Forum(props: {
     mine.set(false);
     channel.set(null);
     thread.set(null);
-    openList(MY_REPLIES_KEY, (p) => loadMyReplies(p));
+    openList(myRepliesKey(), loadOwnReplies);
     savePlace();
   }
 
-  function showMessages() {
+  function showMessages(site: Site = currentSite()) {
+    listSite.set(site);
     noticesOpen.set(false);
     composing.set(false);
-    collapseMore();
     searchTerm.set(null);
     searchOpen.set(false);
     messages.set(true);
@@ -1240,7 +1077,7 @@ export function Forum(props: {
     channel.set(null);
     thread.set(null);
     peer.set(null);
-    openList(MESSAGES_KEY, (p) => loadPmUsers(p));
+    openList(messagesKey(), (p) => loadPmUsers(p, listSite()));
     savePlace();
   }
 
@@ -1248,7 +1085,6 @@ export function Forum(props: {
   // and the threads column shows them with no further loading: every thread is already there.
   function showHistory() {
     composing.set(false);
-    collapseMore();
     searchTerm.set(null);
     searchOpen.set(false);
     history.set(true);
@@ -1268,7 +1104,11 @@ export function Forum(props: {
 
   // Takes the history's rows as they stand now, for the list the threads column shows.
   function snapshotHistory() {
-    const sections = groupHistory(historyEntries(), new Date());
+    // The trail covers both boards: a row's id (a CHH one carries the `chh:` prefix) still opens
+    // its own forum, and each row names that forum beside its counts, so one newest-first list is
+    // readable. Keeping the boards apart here is what made the tag unnecessary before.
+    const entries = historyEntries();
+    const sections = groupHistory(entries, new Date());
     const rows: HistoryRow[] = [];
     for (const s of sections) {
       rows.push({ kind: "header", title: s.title });
@@ -1288,9 +1128,32 @@ export function Forum(props: {
   // pane shows both columns side by side, and a landscape row shows them together too. Advancing
   // to the full-screen list pane here is what made a board tap look like a page jump; keepPane
   // defaults to true so every board pick (tap, cold start, restore) stays in the two-column view.
+  // The Chiphell board picked while signed out waits for its own sign-in page; once that account
+  // is in, the board opens by itself instead of making the reader tap it a second time.
+  const pendingChannel = signal<string | null>(null);
+  effect(() => {
+    const id = pendingChannel();
+    if (!id || !props.user()) return;
+    untracked(() => {
+      const waiting = channels()?.find((x) => x.id === id);
+      if (!waiting) return;
+      pendingChannel.set(null);
+      openChannel(waiting);
+    });
+  });
+
   function openChannel(c: Channel, keepPane = true) {
+    // A Chiphell board opened while signed out goes to Chiphell's own sign-in page instead of
+    // showing a board whose only answer is "no permission", drawn as an empty list.
+    const site = siteOfChannel(c.id);
+    if (site === "chiphell" && !currentUser("chiphell")) {
+      pendingChannel.set(c.id);
+      props.onSignInNeeded?.("chiphell");
+      return;
+    }
+    // Every request that follows belongs to this board's forum: its host, charset and cookies.
+    setCurrentSite(site);
     composing.set(false);
-    collapseMore();
     searchTerm.set(null);
     searchOpen.set(false);
     favorites.set(false);
@@ -1312,22 +1175,12 @@ export function Forum(props: {
   // Cold start: open the first board's threads rather than landing on an empty body. It happens
   // once, after a beat so a place restored from the last run (a thread, a list, a search) wins,
   // and it takes the board the user themselves put first in the column.
-  let autoOpenedFirstBoard = false;
-  let autoOpenScheduled = false;
-  effect(() => {
-    if (autoOpenedFirstBoard || autoOpenScheduled) return;
-    const list = channels();
-    if (!list || list.length === 0) return;
-    autoOpenScheduled = true;
-    setTimeout(() => {
-      autoOpenedFirstBoard = true;
-      if (channel() || thread() || favorites() || mine() || replies() || messages() || noticesOpen() || history() || searchTerm() !== null) return;
-      const first = orderedChannels()[0];
-      if (first) openChannel(first);
-    }, 300);
-  });
+  // The home screen stays home: the board column and the empty-state mark are what a cold start
+  // shows. A board opens when the reader picks one, so nothing is read on the app's own initiative.
 
   function openThread(p: Post) {
+    // A thread of either forum opens the same screen; the id names which one it is.
+    setCurrentSite(siteOfThread(p.id));
     composing.set(false);
     // Only the conversation list opens a peer. A notice row is a thread, even
     // though its list shares the column: treating it as a peer showed an empty
@@ -1401,15 +1254,15 @@ export function Forum(props: {
     searchDraft.set("");
     if (!wasSearching) return;
     if (favorites()) {
-      openList(FAVORITES_KEY, (p) => loadBookmarks(p));
+      openList(favoritesKey(), loadFavorites);
     } else if (mine()) {
-      openList(MY_THREADS_KEY, (p) => loadMyThreads(p));
+      openList(myThreadsKey(), loadThreads);
     } else if (replies()) {
-      openList(MY_REPLIES_KEY, (p) => loadMyReplies(p));
+      openList(myRepliesKey(), loadOwnReplies);
     } else if (noticesOpen()) {
-      openList(NOTICES_KEY, () => loadNotices());
+      openList(noticesKey(), () => loadNotices(listSite()));
     } else if (messages()) {
-      openList(MESSAGES_KEY, (p) => loadPmUsers(p));
+      openList(messagesKey(), (p) => loadPmUsers(p, listSite()));
     } else if (history()) {
       snapshotHistory();
     } else if (channel()) {
@@ -1525,11 +1378,11 @@ export function Forum(props: {
   // instead of an instant replacement. Refreshing the same list does not change the key.
   const listIdentity = () =>
     searchTerm() !== null ? searchKey(searchTerm()!)
-      : favorites() ? FAVORITES_KEY
-      : mine() ? MY_THREADS_KEY
-      : replies() ? MY_REPLIES_KEY
-      : messages() ? MESSAGES_KEY
-      : noticesOpen() ? NOTICES_KEY
+      : favorites() ? favoritesKey()
+      : mine() ? myThreadsKey()
+      : replies() ? myRepliesKey()
+      : messages() ? messagesKey()
+      : noticesOpen() ? noticesKey()
       : history() ? "history"
       : channel() ? forumKey(channel()!.id)
       : "none";
@@ -1665,11 +1518,11 @@ export function Forum(props: {
       }), 1, key);
       return;
     }
-    if (favorites()) { fetchList((p) => loadBookmarks(p), 1, FAVORITES_KEY); return; }
-    if (mine()) { fetchList((p) => loadMyThreads(p), 1, MY_THREADS_KEY); return; }
-    if (replies()) { fetchList((p) => loadMyReplies(p), 1, MY_REPLIES_KEY); return; }
-    if (noticesOpen()) { fetchList(() => loadNotices(), 1, NOTICES_KEY); void refreshNotify(); return; }
-    if (messages()) { fetchList((p) => loadPmUsers(p), 1, MESSAGES_KEY); return; }
+    if (favorites()) { fetchList(loadFavorites, 1, favoritesKey()); return; }
+    if (mine()) { fetchList(loadThreads, 1, myThreadsKey()); return; }
+    if (replies()) { fetchList(loadOwnReplies, 1, myRepliesKey()); return; }
+    if (noticesOpen()) { fetchList(() => loadNotices(listSite()), 1, noticesKey()); void refreshNotify(); return; }
+    if (messages()) { fetchList((p) => loadPmUsers(p, listSite()), 1, messagesKey()); return; }
     if (history()) { snapshotHistory(); return; }
     const c = channel();
     if (c) fetchList((p) => loadPosts(c.id, p, sortFor(c.id)), 1, forumKey(c.id));
@@ -1747,12 +1600,12 @@ export function Forum(props: {
 
   /** 提醒：notice.php 的列。它和短消息共用列表栏，但 `messages()` 必须为 false，
    *  否则点一行提醒会走私信分支（peer），正文就空了；两个红点也各管各的。 */
-  function showNotices() {
+  function showNotices(site: Site = currentSite()) {
+    listSite.set(site);
     // A pm list still in flight is cancelled here, so its answer cannot settle
     // into the notices (`fetchList` drops answers older than `listRequest`).
     listRequest++;
     composing.set(false);
-    collapseMore();
     searchTerm.set(null);
     searchOpen.set(false);
     messages.set(false);
@@ -1766,11 +1619,11 @@ export function Forum(props: {
     peer.set(null);
     // Start from nothing: a cached list (or the conversations' array) must not show through the
     // notices.
-    listCache.delete(NOTICES_KEY);
+    listCache.delete(noticesKey());
     posts.set([]);
-    openList(NOTICES_KEY, () => loadNotices());
+    openList(noticesKey(), () => loadNotices(listSite()));
     savePlace();
-    void markNoticesRead().finally(() => { void refreshNotify(); });
+    void markNoticesRead(listSite()).finally(() => { void refreshNotify(); });
   }
 
   // One personal-section row: a line icon, a label and a 48dp touch target.
@@ -1783,11 +1636,24 @@ export function Forum(props: {
     const ps = posts();
     warmAvatarNames(ps.slice(0, AVATAR_EAGER_ROWS));
     // "My replies" rows carry no poster at all; they fall back to my own avatar.
-    if (props.user()) resolveAvatarByName(props.user() ?? undefined);
+    if (props.user()) resolveAvatarByName(props.user() ?? undefined, currentSite());
   });
 
-  function requireSignIn(action: () => void) {
-    if (!props.user()) {
+  // Personal lists are site-scoped. When the reader switches boards from the footer or a
+  // channel, reload the one that is on screen instead of leaving the other board's rows behind.
+  effect(() => {
+    if (personalSiteWired) return;
+    personalSiteWired = true;
+    onSiteChange(() => {
+      if (favorites()) showFavorites();
+      else if (mine()) showMine();
+      else if (replies()) showReplies();
+      else if (history()) snapshotHistory();
+    });
+  });
+
+  function requireSignIn(action: () => void, site: Site = currentSite()) {
+    if (!props.user() && !currentUser(site)) {
       notify("sign-in", "登录后即可查看此项内容。");
       props.onSignInNeeded?.();
       return;
@@ -1795,13 +1661,26 @@ export function Forum(props: {
     action();
   }
 
-  // The account card carries 提醒 / 短消息 buttons, but the lists are this column's. It gets the
-  // two openers directly, so a press runs the same code as the rows the column used to have.
+  // The account card carries 提醒 / 短消息 / 收藏 / 我的主题 / 我的回复 buttons, but the lists are
+  // this column's. It gets the openers directly, so a press runs the same code as the rows the
+  // column used to have.
   effect(() => {
+    // The card names the account it was opened for: that account's forum is the one its five
+    // lists belong to, whatever board the shell happens to be on underneath.
     props.onActions?.({
-      openNotices: () => requireSignIn(showNotices),
-      openMessages: () => requireSignIn(showMessages),
+      openNotices: (site) => requireSignIn(() => showNotices(site), site),
+      openMessages: (site) => requireSignIn(() => showMessages(site), site),
+      openFavorites: (site) => requireSignIn(() => showFavorites(site), site),
+      openMine: (site) => requireSignIn(() => showMine(site), site),
+      openReplies: (site) => requireSignIn(() => showReplies(site), site),
     });
+  });
+
+  // The shell's 用户 button wears the face of the forum whose board is open, and its plain user
+  // icon everywhere else (the front page, the personal lists, a search).
+  effect(() => {
+    const board = channel();
+    props.onBoardSite?.(board ? siteOfChannel(board.id) : null);
   });
 
   function navRow(o: { icon: IconName; label: string; active: () => boolean; onPress: () => void; badge?: () => number; railed?: () => boolean }): JSX.Element {
@@ -1852,105 +1731,37 @@ export function Forum(props: {
     );
   }
 
-  // A channel row; `delay` staggers its entrance when the stack opens.
-  function renderChannel(c: Channel, delay = 0, railedFn: () => boolean = railed) {
-    const selected = () => searchTerm() === null && !favorites() && !mine() && !replies() && !messages() && !noticesOpen() && !history() && channel()?.id === c.id;
+  // The way into the forum that owns the board on screen, when its account is missing: a plain
+  // capsule over the empty-state mark, so a reader never has to hunt in the account menu.
+  function emptySignIn(): JSX.Element | undefined {
+    const c = channel();
+    if (!c) return undefined;
+    const site = siteOfChannel(c.id);
+    if (currentUser(site)) return undefined;
     return (
-      <ChannelRow
-        channel={c} selected={selected} railed={railedFn} delay={delay}
-        onPress={() => openChannel(c)}
-        sorting={() => sortingMode()}
-        hiddenBoard={sortingMode() && isChannelHidden(c.id)}
-        onToggleHidden={() => toggleChannelHidden(c.id)}
-        onLongPress={() => { if (!sortingMode()) toggleSortingMode(); }}
-        onDragStart={(y) => {
-          // One row per gesture: a stray grant from a row sliding under the finger must never
-          // take the drag over from the one the finger started on.
-          if (dragSession) return;
-          const ids = arrangedIds();
-          const from = ids.indexOf(c.id);
-          if (from < 0) return;
-          // A board stays inside its own group: shown rows cannot be dropped among the hidden
-          // ones (that would hide it by accident), and hidden rows stay in their end block.
-          const g = arrangingGroups();
-          const off = isChannelHidden(c.id);
-          // The list itself must keep its rows: only the standalone slot label is updated.
-          dragSession = {
-            id: c.id, from, at: y, target: from,
-            min: off ? g.shown.length : 0,
-            max: off ? ids.length - 1 : g.shown.length - 1,
-          };
-          dragSlot.set(from);
+      <View
+        onPress={() => props.onSignInNeeded?.(site)}
+        accessibilityLabel={`登录 ${SITES[site].name}`}
+        style={{
+          height: 34, paddingHorizontal: 16, borderRadius: 17,
+          borderWidth: 1, borderColor: palette().border, backgroundColor: palette().surface,
+          alignItems: "center", justifyContent: "center",
         }}
-        onDragMove={(y) => {
-          const s = dragSession;
-          if (!s || s.id !== c.id) return;
-          // The slot the finger is over, measured from where the drag began: rows keep their
-          // places while dragging, so a long drag arrives at any slot in one gesture.
-          const to = Math.max(s.min, Math.min(s.max, s.from + Math.round((y - s.at) / ROW_STEP)));
-          if (to !== s.target) {
-            s.target = to;
-            dragSlot.set(to);
-          }
-        }}
-        onDragEnd={() => {
-          const s = dragSession;
-          if (!s) return;
-          dragSession = null;
-          dragSlot.set(null);
-          // The order changes once, here: nothing under the finger shifts mid-drag.
-          if (s.target !== s.from) {
-            moveChannelTo(s.id, s.target);
-            animateListChange();
-          }
-        }}
-      />
+      >
+        <Text style={{ fontSize: 12.5, color: palette().text }}>登录 {SITES[site].name.replace(" 论坛", "")}</Text>
+      </View>
     );
   }
 
-  // The stack of icons for the channels under More. Each icon overlaps the one before it;
-  // the ones that do not fit are left out, and the first of them fades.
-  function stackCells() {
-    const w = stackWidth();
-    const step = stackStep();
-    const fit = w >= STACK_ICON ? Math.floor((w - STACK_ICON) / step) + 1 : 0;
-    // The first icon is on top: the cells are drawn last to first, so each one covers the next.
-    return hidden()
-      .slice(0, fit + 1)
-      .map((c, i) => ({ c, i }))
-      .reverse()
-      .map(({ c, i }) => (
-        <View
-          style={{
-            position: "absolute",
-            top: 2,
-            left: i * step,
-            width: STACK_ICON,
-            height: STACK_ICON,
-            borderRadius: STACK_ICON / 2,
-            alignItems: "center",
-            justifyContent: "center",
-            backgroundColor: palette().surface,
-          }}
-        >
-          <LineIcon name={channelIcon(c.title)} size={16} />
-          {/* Later icons are paler: a surface-coloured veil over the icon, so each icon stays
-              solid and the one before it still covers the next. The one that does not fit is
-              veiled nearly out. */}
-          <View
-            style={{
-              position: "absolute",
-              top: 0,
-              left: 0,
-              right: 0,
-              bottom: 0,
-              borderRadius: STACK_ICON / 2,
-              backgroundColor: palette().surface,
-              opacity: i < fit ? Math.min(0.7, i * 0.12) : 0.9,
-            }}
-          />
-        </View>
-      ));
+  // A channel row, in this column's own expanded / rail form.
+  function renderChannel(c: Channel, railedFn: () => boolean = railed) {
+    const selected = () => searchTerm() === null && !favorites() && !mine() && !replies() && !messages() && !noticesOpen() && !history() && channel()?.id === c.id;
+    return (
+      <ChannelRow
+        channel={c} selected={selected} railed={railedFn}
+        onPress={() => openChannel(c)}
+      />
+    );
   }
 
   // The thread the column shows: the last thread opened from a link, else the list's thread.
@@ -2108,7 +1919,7 @@ export function Forum(props: {
                 <ThreadRow
                   item={() => postOf(row())}
                   selected={() => (noticesOpen() ? thread() : messages() ? peer() : thread())?.id === postOf(row()).id}
-                  avatar={() => avatarFor(postOf(row())) ?? (replies() ? (avatarOfName(props.user() ?? undefined)) : undefined)}
+                  avatar={() => avatarFor(postOf(row())) ?? (replies() ? (avatarOfName(props.user() ?? undefined, currentSite())) : undefined)}
                   sortByDate={() => !!channel() && sortOrder() === "dateline"}
                   favorite={() => !favorites() && !!props.user() && isFavorite(postOf(row()).id)}
                   viewed={() => isViewed(postOf(row()).id)}
@@ -2123,8 +1934,9 @@ export function Forum(props: {
     );
   }
 
-  // The account row under the boards; `ChannelColumn` has its own `props`, so it reads this one.
+  // The account row under the boards; `ChannelColumn` has its own `props`, so it reads these.
   const forumFooter = props.footer;
+  const forumSignedInForSite = props.signedInForSite;
 
   // Column 1 as an element: landscape keeps it in the row, portrait shows it in the drawer.
   function ChannelColumn(props: { full?: boolean; onCollapse?: () => void } = {}): JSX.Element {
@@ -2133,7 +1945,7 @@ export function Forum(props: {
     const isRail = () => (props.full ? channelsCollapsed() : railed());
     return (
         <View style={{ width: isRail() ? RAIL_WIDTH : FULL_WIDTH, borderRightWidth: 1, borderColor: palette().border }}>
-          {/* Board title + refresh / arrange / collapse buttons, back at the top of the column. */}
+          {/* Board title + refresh / collapse buttons, back at the top of the column. */}
           <View
             style={{
               // Under the title bar the header sits flush against it; with no bar, it keeps the top inset.
@@ -2157,17 +1969,6 @@ export function Forum(props: {
                   <RefreshIcon size={14} enabled={!channelsLoading()} spinning={channelsLoading()} />
                 </View>
               )}
-              {isRail() ? null : (
-                <View
-                  onPress={toggleSortingMode}
-                  accessibilityLabel={sortingMode() ? "完成排序" : "调整版块顺序"}
-                  tooltip={hint(sortingMode() ? "完成排序" : "调整版块顺序")}
-                  style={{ minWidth: 32, minHeight: 32, alignItems: "center", justifyContent: "center",
-                           borderRadius: 6, backgroundColor: sortingMode() ? palette().selected : "transparent" }}
-                >
-                  <LineIcon name={sortingMode() ? "check" : "sort"} size={16} />
-                </View>
-              )}
               {props.full || wide() ? (
                 <View
                   onPress={toggleChannelsCollapsed}
@@ -2180,103 +1981,66 @@ export function Forum(props: {
               ) : null}
             </View>
           </View>
-          {/* Arranging keeps extra room under the last row, so a hidden board sunk to the end
-              can be scrolled clear of the personal entries' bar and its eye still tapped. */}
           <Scroll
-            ref={(n: any) => { boardScroll = n; }}
-            onScroll={(e: any) => { boardOffsetY = e?.nativeEvent?.contentOffset?.y ?? 0; }}
             style={{ flex: 1 }}
-            contentStyle={{ paddingHorizontal: isRail() ? 4 : 8, paddingBottom: sortingMode() ? 56 : 6, gap: 2, flexGrow: 1 }}
+            contentStyle={{ paddingHorizontal: isRail() ? 4 : 8, paddingBottom: 6, gap: 2, flexGrow: 1 }}
           >
             {/* Sink the board list toward the bottom of the column, near the personal entries,
                 so it sits within reach instead of hugging the title bar — in both the expanded
                 list and the collapsed rail of icons. The spacer gives back all its height once
-                the list fills the column (arranging shows every board), so nothing is pushed off
-                and the drag's landing band stays aligned. */}
-            {sortingMode() ? null : <View style={{ flex: 1 }} />}
-            {/* The slot label is the only thing a drag redraws: it is not part of the row
-                list, so the row under the finger keeps its responder for the whole gesture.
-                The arrows scroll the column (a drag on a row would move it instead), which is
-                how the hidden block at the end is reached. */}
-            {sortingMode() && !isRail() ? (
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 3, paddingHorizontal: 8, paddingVertical: 1 }}>
-                <Text style={{ fontSize: 11, color: palette().link, flex: 1, numberOfLines: 1 }}>
-                  {dragSlot() === null ? "拖动" : `第 ${(dragSlot() ?? 0) + 1} 位`}
-                </Text>
-                {hiddenChannelIds().length > 0 ? (
-                  <View
-                    onPress={showAllHiddenChannels}
-                    accessibilityLabel="显示全部板块"
-                    style={{ paddingHorizontal: 5, paddingVertical: 2, borderRadius: 4, backgroundColor: palette().surface }}
-                  >
-                    <Text style={{ fontSize: 10, color: palette().link }}>隐藏 {hiddenChannelIds().length}</Text>
-                  </View>
-                ) : null}
-                <View
-                  onPress={() => scrollBoards(-240)}
-                  accessibilityLabel="向上滚动板块"
-                  style={{ width: 24, height: 22, alignItems: "center", justifyContent: "center", borderRadius: 4, backgroundColor: palette().surface }}
-                >
-                  <LineIcon name="chevronUp" size={13} />
-                </View>
-                <View
-                  onPress={() => scrollBoards(240)}
-                  accessibilityLabel="向下滚动板块"
-                  style={{ width: 24, height: 22, alignItems: "center", justifyContent: "center", borderRadius: 4, backgroundColor: palette().surface }}
-                >
-                  <LineIcon name="chevronDown" size={13} />
-                </View>
-              </View>
-            ) : null}
-            {/* The landing slot: a tinted band with a top rule, laid over the list instead of
-                inside a row. Rows are never touched while dragging, so the row under the finger
-                keeps its responder and one gesture can still cross any number of slots. */}
+                the list fills the column. */}
+            <View style={{ flex: 1 }} />
             <View style={{ gap: 2 }}>
-              {sortingMode() && dragSlot() !== null ? (
-                // Drawn before the rows, so it sits under them: the tint can carry the
-                // theme's selection colour at full strength without dimming the titles.
-                <View
-                  style={{
-                    position: "absolute", left: 2, right: 2,
-                    top: (dragSlot() ?? 0) * ROW_STEP - 1,
-                    height: ROW_STEP, borderRadius: 6,
-                    backgroundColor: palette().selected,
-                  }}
-                />
-              ) : null}
-              {listed().map((c) => renderChannel(c, 0, isRail))}
-              {sortingMode() && dragSlot() !== null ? (
-                // Above the rows: the rule is drawn in the theme's accent, so it stays crisp.
-                <View
-                  style={{
-                    position: "absolute", left: 6, right: 6,
-                    top: (dragSlot() ?? 0) * ROW_STEP + ROW_STEP - 3,
-                    height: 2, borderRadius: 1,
-                    backgroundColor: palette().link,
-                  }}
-                />
+              {SITE_ORDER.filter((site) => forumSignedInForSite(site)).map((site) => {
+                    const all = listed().filter((c) => siteOfChannel(c.id) === site);
+                    // A forum the reader has not picked any boards for shows only its heading and
+                    // manage button — an invitation to choose. Once picked, only those boards show.
+                    const picked = pickedChannels()[site];
+                    const rows = picked && picked.length > 0 ? all.filter((c) => picked.includes(c.id)) : [];
+                    // One heading per signed-in forum. The manage button opens that forum's picker.
+                    return (
+                      <View>
+                        <View
+                          onPress={() => pickerSite.set(site)}
+                          accessibilityLabel={`管理 ${SITES[site].name} 板块`}
+                          style={{
+                            flexDirection: "row", alignItems: "center",
+                            paddingHorizontal: isRail() ? 2 : 8, paddingTop: 8, paddingBottom: 2,
+                          }}
+                        >
+                          {/* The group name is 4D4Y / CHH. Use this column's own rail flag, not
+                              the shell's: on a phone the shell is always "railed" by width, even
+                              when the portrait boards pane is open in full, which used to
+                              centre the title and hide the manage icon there. Expanded: left
+                              aligned title with the sketch button at its right. Folded: the
+                              short name alone, centred in the narrow rail. */}
+                          <Text style={{
+                            fontSize: isRail() ? 10 : 11, fontWeight: 600, color: palette().muted,
+                            flex: 1, textAlign: isRail() ? "center" : "left",
+                          }}>
+                            {site === "4d4y" ? "4D4Y" : "CHH"}
+                          </Text>
+                          {isRail() ? null : (
+                            <View
+                              testID={`board-manage-icon-${site}`}
+                              style={{ width: 20, height: 20, alignItems: "center", justifyContent: "center" }}
+                            >
+                              <LineIcon name="bubblePlus" size={16} />
+                            </View>
+                          )}
+                        </View>
+                        {rows.map((c) => renderChannel(c, isRail))}
+                      </View>
+                    );
+                  })}
+              {SITE_ORDER.every((site) => !forumSignedInForSite(site)) ? (
+                <View style={{ paddingHorizontal: 8, paddingTop: 12 }}>
+                  <Text style={{ fontSize: 12, color: palette().muted }}>
+                    登录论坛后可管理板块
+                  </Text>
+                </View>
               ) : null}
             </View>
-            {/* Channels without new posts: a stack of their icons; opening it lists them in place. */}
-            {hidden().length > 0 ? (
-              <View>
-                {moreOpen() ? (
-                  // The rows are the overlay's anchor: a press on them is not outside it, so it
-                  // reaches the row's own press and picks the channel.
-                  <View ref={(n) => listAnchor.set(n)}>{hidden().map((c, i) => renderChannel(c, i * 40, isRail))}</View>
-                ) : (
-                  <View
-                    onPress={toggleMore}
-                    accessibilityLabel="更多版块"
-                    style={{ paddingVertical: 4, paddingHorizontal: isRail() ? 4 : 8, borderRadius: 6 }}
-                  >
-                    <View onLayout={({ bounds }) => stackWidth.set(bounds.size.width)} style={{ height: 30, overflow: "hidden" }}>
-                      {stackCells()}
-                    </View>
-                  </View>
-                )}
-              </View>
-            ) : null}
           </Scroll>
           <View style={{
             borderTopWidth: 1, borderColor: palette().border,
@@ -2290,9 +2054,10 @@ export function Forum(props: {
                 thread lists. A count of 0 draws no badge. */}
             {/* 提醒 and 短消息 moved into the account card's own row: the column keeps the four
                 lists that belong to the boards, and the avatar's red dot speaks for 提醒. */}
-            {navRow({ railed: isRail, icon: "star", label: "收藏", active: () => favorites() && searchTerm() === null, onPress: () => requireSignIn(showFavorites) })}
-            {navRow({ railed: isRail, icon: "doc", label: "我的主题", active: () => mine() && searchTerm() === null, onPress: () => requireSignIn(showMine) })}
-            {navRow({ railed: isRail, icon: "bubble", label: "我的回复", active: () => replies() && searchTerm() === null, onPress: () => requireSignIn(showReplies) })}
+            {/* 收藏 / 我的主题 / 我的回复 left this column for the account card, beside 提醒 and
+                短消息: they are about the member, not about the boards, and five rows of them
+                crowded the column's own two. 历史 stays — it is about this device, not the
+                account, so it belongs with the boards. */}
             {navRow({ railed: isRail, icon: "clock", label: "历史", active: () => history() && searchTerm() === null, onPress: () => requireSignIn(showHistory) })}
           </View>
           {forumFooter ? forumFooter(isRail()) : null}
@@ -2430,7 +2195,7 @@ export function Forum(props: {
           ) : posts().length === 0 ? (
             // Picked and loaded, but nothing to show: a blank virtualized list reads as a bug.
             // The header's refresh and search stay available above this placeholder.
-            <Placeholder title={emptyMessage()} />
+            <Placeholder title={emptyMessage()} above={emptySignIn()} />
           ) : (
           // A virtualized list: only the rows near the viewport exist, and they are reused as
           // the user scrolls. Its end (loading, failure, or "No more threads.") is the footer.
@@ -2465,11 +2230,14 @@ export function Forum(props: {
                 <ThreadRow
                   item={() => postOf(row())}
                   selected={() => (noticesOpen() ? thread() : messages() ? peer() : thread())?.id === postOf(row()).id}
-                  avatar={() => avatarFor(postOf(row())) ?? (replies() ? (avatarOfName(forumUser() ?? undefined)) : undefined)}
+                  avatar={() => avatarFor(postOf(row())) ?? (replies() ? (avatarOfName(forumUser() ?? undefined, currentSite())) : undefined)}
                   sortByDate={() => !!channel() && sortOrder() === "dateline"}
                   // The favorites list is all favorites, so its rows carry no star.
                   favorite={() => !favorites() && !!forumUser() && isFavorite(postOf(row()).id)}
                   viewed={() => isViewed(postOf(row()).id)}
+                  // The history is the one list that holds both boards' threads: its rows name
+                  // the forum they came from. Every other list belongs to a single board.
+                  site={() => (history() ? siteOfThread(postOf(row()).id) : undefined)}
                   onPress={() => openThread(postOf(row()))}
                   onLongPress={() => pendingHide.set(postOf(row()))}
                 />
@@ -2484,14 +2252,17 @@ export function Forum(props: {
 
   return (
     <View style={{ flex: 1, alignSelf: "stretch" }}>
+      {pickerSite() ? (
+        <ChannelPickerSheet
+          site={pickerSite()!}
+          channels={channels()}
+          picked={pickedChannels()[pickerSite()!] ?? []}
+          onSave={(ids) => { savePicked(pickerSite()!, ids); pickerSite.set(null); }}
+          onClose={() => pickerSite.set(null)}
+        />
+      ) : null}
       {titleBarShown() ? <TitleBar wide={wide} search={searchProps} /> : null}
       <View style={{ flex: 1, alignSelf: "stretch", flexDirection: "row" }}>
-      {/* Any press while the channels are open collapses them; presses still reach what is under them. */}
-      {moreOpen() && listAnchor() ? (
-        <Overlay anchor={listAnchor()} onPressOutside={collapseMore}>
-          <View style={{ width: 0, height: 0 }} />
-        </Overlay>
-      ) : null}
       {/* The home's two columns, side by side: a right swipe over them opens the folded column
           (its rail) and a left one folds it back, the way portrait's boards pane does with its own
           swipe. The thread beside them keeps its own right swipe back. */}
@@ -2529,6 +2300,7 @@ export function Forum(props: {
         ) : messages() && !noticesOpen() && peer() && detour().length === 0 ? (
           <Conversation
             peer={() => peer()!}
+            site={listSite()}
             onOpenThread={openLinkedThread}
             onSwipeBack={() => { if (wantsPanes()) showPane("list"); else peer.set(null); }}
             onOpenSidebars={wantsPanes() ? () => showPane("boards") : undefined}
@@ -2551,8 +2323,19 @@ export function Forum(props: {
             onSwipeBack={detour().length > 0 ? backFromLink : leaveThread}
             shortcutsOpen={() => shortcutsOpen()}
             onUnfavorited={() => {
-              // In the favorites list, the removed thread leaves the list.
-              if (favorites() && detour().length === 0) posts.set(posts().filter((p) => p.id !== thread()?.id));
+              // In the favorites list, the removed thread leaves the list — and its cached
+              // copy too, or reopening the list would show the stale row before the fetch.
+              if (favorites() && detour().length === 0) {
+                const id = thread()?.id;
+                if (!id) return;
+                posts.set(posts().filter((p) => p.id !== id));
+                const key = favoritesKey();
+                const cached = listCache.get(key);
+                if (cached) {
+                  listCache.set(key, { ...cached, items: cached.items.filter((p) => p.id !== id) });
+                  saveListCache();
+                }
+              }
             }}
           />
         ) : (

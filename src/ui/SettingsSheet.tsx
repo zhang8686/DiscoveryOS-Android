@@ -38,7 +38,15 @@ function Stepper(props: {
   );
 }
 
-export function SettingsSheet(props: { onClose: () => void }) {
+export function SettingsSheet(props: {
+  onClose: () => void;
+  /** The version this build carries, shown on the update row. */
+  version?: string;
+  /** Whether a newer release is already known: the row then carries the same red dot as the badge. */
+  hasUpdate?: () => boolean;
+  /** Asks about the release (the shell owns the dialog, so it opens it). */
+  onCheckUpdate?: () => void;
+}) {
   // The panel's own copy: a press shows at once, the app's text is re-laid out once the presses
   // pause (a thread body re-parsing on every press made the steppers stutter).
   const draft = signal<DisplaySettings>({ ...displaySettings() });
@@ -137,6 +145,29 @@ export function SettingsSheet(props: { onClose: () => void }) {
             </View>
           </View>
           <Text style={{ fontSize: 11, color: palette().muted }}>图片与附件缓存，不会退出登录</Text>
+        </View>
+        {/* The build and the release it may be behind live here now, beside the other things the
+            reader looks after themselves: the panel is the place for "about this app", while the
+            account card is about the account. A rule parts the two kinds of row, as above. */}
+        <View style={{ height: 1, backgroundColor: palette().border, marginVertical: 4 }} />
+        <View style={{ gap: 3 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+            <Text style={{ flex: 1, fontSize: 13, color: palette().text }}>检查更新</Text>
+            {props.hasUpdate?.() ? (
+              <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: "#e5484d" }} />
+            ) : null}
+            {props.version ? <Text style={{ fontSize: 12, color: palette().muted }}>{props.version}</Text> : null}
+            <View
+              onPress={() => props.onCheckUpdate?.()}
+              accessibilityLabel="检查更新"
+              style={{
+                paddingVertical: 5, paddingHorizontal: 12, borderRadius: 6,
+                backgroundColor: palette().surface, borderWidth: 1, borderColor: palette().border,
+              }}
+            >
+              <Text style={{ fontSize: 12, color: palette().text }}>检查</Text>
+            </View>
+          </View>
         </View>
         <View
           onPress={close}

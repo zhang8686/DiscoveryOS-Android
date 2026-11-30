@@ -2,8 +2,11 @@ import { readdir, rmdir, stat, unlink } from "fs/promises";
 import { platform } from "nsh";
 import process from "process";
 
-/** The package id from nsh.json: Android's private directories are named after it. */
-const PACKAGE = "com.Android.DiscoveryOSX";
+/** Package ids this build has shipped under. v1.3.0 is the official release under
+ *  `com.Android.DiscoveryOSX`; the experimental `com.discuz.*` / `com.discuss.*` spellings stay as
+ *  fallbacks so upgrading still clears caches written by earlier builds. Adding a candidate never
+ *  removes an existing one. */
+const PACKAGES = ["com.Android.DiscoveryOSX", "com.discuz.discoveryosx", "com.discuss.discoveryosx"];
 
 /** How many entries are touched at once. Each one is a call into the platform, so a directory of
  *  thousands is walked in parallel without flooding the bridge or the disk. */
@@ -31,7 +34,9 @@ function cacheRoots(): string[] {
   if (platform.os === "android") {
     // `/data/user/0/…` is the real path on Android 4.2 and later, `/data/data/…` the alias every
     // version keeps; with scoped storage the first is what a file check sees.
-    roots.push(`/data/user/0/${PACKAGE}/cache/nsh`, `/data/data/${PACKAGE}/cache/nsh`);
+    for (const pkg of PACKAGES) {
+      roots.push(`/data/user/0/${pkg}/cache/nsh`, `/data/data/${pkg}/cache/nsh`);
+    }
   }
   return [...new Set(roots)];
 }

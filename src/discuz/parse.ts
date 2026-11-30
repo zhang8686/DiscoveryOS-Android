@@ -1,5 +1,6 @@
 
 import { forumTime } from "./timeAgo";
+import { currentSite, SITES, type Site } from "./site";
 
 /** `String.captureGroups(regex:skipFirst:)`. */
 export function captureGroups(text: string, pattern: string, skipFirst = false): string[] {
@@ -106,6 +107,138 @@ export function parseChannelLinks(html: string): Channel[] {
     if (!found.has(m[1])) found.set(m[1], { id: m[1], title, description: "", newPosts: 0 });
   }
   return [...found.values()];
+}
+
+/** Chiphell's index group uses rewritten links (`forum-N-1.html`) and a `<em title="今日">`
+ *  count instead of 4d4y's `<p>今日: <strong>N</strong>`. Only that today-count is mapped to
+ *  `newPosts`, so the badge means the same thing on both boards. */
+export function parseChannelsChiphell(html: string): Channel[] {
+  const found = new Map<string, Channel>();
+  const row = /forum-(\d+)-1\.html[^>]*>([^<]{1,60})<\/a>[\s\S]{0,240}?title="今日"[^>]*>\s*\((\d+)\)/g;
+  for (const m of html.matchAll(row)) {
+    const id = m[1];
+    if (found.has(id)) continue;
+    const today = Number(m[3]);
+    if (!Number.isFinite(today) || today > 100000) continue;
+    found.set(id, {
+      id,
+      title: cleanChannelTitle(m[2]),
+      description: "",
+      newPosts: today,
+    });
+  }
+  return [...found.values()];
+}
+
+/**
+ * Chiphell's mobile home lists boards as `forum.php?mod=forumdisplay&fid=N&mobile=2` links with
+ * a `<span class="num">N</span>` today count before the name. The desktop parser above sees none
+ * of these, so read them here too: the board manager then gets every board and its badge from
+ * whichever template the server sends. `&amp;` is decoded only enough to match the fid.
+ */
+export function parseChannelsChiphellMobile(html: string): Channel[] {
+  const found = new Map<string, Channel>();
+  const row = /forum\.php\?mod=forumdisplay&(?:amp;)?fid=(\d+)[^"']*["'][^>]*>\s*(?:<span class="num">(\d+)<\/span>)?([^<]{1,80})<\/a>/g;
+  for (const m of html.matchAll(row)) {
+    const id = m[1];
+    if (found.has(id)) continue;
+    const today = m[2] ? Number(m[2]) : 0;
+    if (!Number.isFinite(today) || today > 100000) continue;
+    const title = cleanChannelTitle(m[3]);
+    if (!title) continue;
+    found.set(id, { id, title, description: "", newPosts: today });
+  }
+  return [...found.values()];
+}
+
+/** A thread row in a Chiphell `home.php?mod=space` list (favorites / threads / replies). */
+export function parseSpaceThreads(html: string): Post[] {
+  const posts: Post[] = [];
+  for (const m of html.matchAll(/<tr\b[^>]*class="[^"]*\bbw0_all\b[^"]*"[^>]*>([\s\S]*?)<\/tr>/gi)) {
+    const row = m[1];
+    const tid = /(?:viewthread\?tid=|thread-)(\d+)/.exec(row)?.[1];
+    const title = /<th[^>]*>\s*<a\b[^>]*>([\s\S]*?)<\/a>/i.exec(row)?.[1];
+    if (!tid || !title) continue;
+    const by = /<td\b[^>]*class="[^"]*\bby\b[^"]*"[^>]*>([\s\S]*?)<\/td>/i.exec(row)?.[1] ?? "";
+    const num = /<td\b[^>]*class="[^"]*\bnum\b[^"]*"[^>]*>([\s\S]*?)<\/td>/i.exec(row)?.[1] ?? "";
+    const forum = /<a\b[^>]*href="[^"]*forum-\d+-1\.html[^"]*"[^>]*>([^<]+)<\/a>/i.exec(row)?.[1];
+    posts.push({
+      id: tid,
+      title: textOf(title),
+      uid: /space-(?:uid|username)-(\d+)\.html/.exec(by)?.[1] ?? "",
+      author: htmlDecode(/<cite>\s*<a\b[^>]*>([^<]+)<\/a>/i.exec(by)?.[1] ?? "").trim() || undefined,
+      at: /(\d{4}-\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2})/.exec(by)?.[1],
+      replies: Number(/<a\b[^>]*>\s*(\d+)\s*<\/a>/i.exec(num)?.[1]) || 0,
+      views: Number(/<em>\s*(\d+)\s*<\/em>/i.exec(num)?.[1]) || 0,
+      lastReplyAt: /(\d{4}-\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2})/.exec(by)?.[1],
+      ...(forum ? { fid: htmlDecode(forum).trim() } : {}),
+    });
+  }
+  return posts;
+}
+
+/**
+ * One of Chiphell's own personal lists (`home.php?mod=space&do=favorite|thread&view=me`).
+ *
+ * These pages are not 4d4y's `tr.bw0_all` tables: favorites are `ul#favorite_ul > li#fav_N`, and
+ * the thread lists are rows of a plain `<table>` — neither carries a class on the row. What both do
+ * carry is the thread itself, a `thread-N-1-1.html` link with the title as its text, so the rows
+ * are read by that link and the fields around it (the board, the counts, the time).
+ */
+export function parseChiphellSpaceList(html: string): Post[] {
+  const posts: Post[] = [];
+  const seen = new Set<string>();
+  for (const block of captureGroups(html, "<(?:li|tr)[^>]*>.*?</(?:li|tr)>")) {
+    // A row carries several links to its thread: the icon (no words), a floor number in "我的回复"
+    // ("1", "12"), page links ("1 2 3"), and the subject. The subject is the longest text, and a
+    // link that is only digits is never it — reading the first one with words in it printed the
+    // floor number where the title belongs. A "最后发表" link also names the thread but not its
+    // subject, so it is left out.
+    let tid = "";
+    let title = "";
+    for (const a of block.matchAll(/<a\b[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi)) {
+      const href = a[1].replace(/&amp;/g, "&");
+      if (/\bgoto=lastpost\b/i.test(href)) continue;
+      const id = /thread-(\d+)-\d+-\d+\.html/i.exec(href)?.[1]
+        ?? /[?&](?:ptid|tid)=(\d+)/i.exec(href)?.[1]
+        ?? "";
+      const text = textOf(a[2]);
+      if (!id || !text || /^\d+$/.test(text)) continue;
+      if (text.length > title.length) {
+        tid = id;
+        title = text;
+      }
+    }
+    // A row whose only words sit in a numeric link (an unusual skin) still gets its thread.
+    if (!tid) {
+      for (const a of block.matchAll(/<a\b[^>]*href="[^"]*thread-(\d+)-\d+-\d+\.html"[^>]*>([\s\S]*?)<\/a>/gi)) {
+        const text = textOf(a[2]);
+        if (text) {
+          tid = a[1];
+          title = text;
+          break;
+        }
+      }
+    }
+    if (!tid || seen.has(tid)) continue;
+    seen.add(tid);
+    const by = /<td\b[^>]*class="[^"]*\bby\b[^"]*"[^>]*>([\s\S]*?)<\/td>/i.exec(block)?.[1] ?? "";
+    const num = /<td\b[^>]*class="[^"]*\bnum\b[^"]*"[^>]*>([\s\S]*?)<\/td>/i.exec(block)?.[1] ?? "";
+    const forum = /<a\b[^>]*href="[^"]*forum-(\d+)-1\.html"[^>]*>([^<]*)<\/a>/i.exec(block);
+    const at = /(\d{4}-\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2})/.exec(block)?.[1];
+    posts.push({
+      id: tid,
+      title,
+      uid: /space-(?:uid|username)-(\d+)\.html/i.exec(by)?.[1] ?? "",
+      author: htmlDecode(/<cite>\s*(?:<a\b[^>]*>)?([^<]+)/i.exec(by)?.[1] ?? "").trim() || undefined,
+      at,
+      lastReplyAt: at,
+      replies: Number(/<a\b[^>]*>\s*(\d+)\s*<\/a>/i.exec(num)?.[1]) || 0,
+      views: Number(/<em>\s*(\d+)\s*<\/em>/i.exec(num)?.[1]) || 0,
+      ...(forum ? { fid: forum[1] } : {}),
+    });
+  }
+  return posts;
 }
 
 /** Discuz's "post was awarded points" marker on a thread title. */
@@ -224,6 +357,103 @@ export function searchNextHref(html: string): string | undefined {
     if (/\bnxt\b/i.test(tag) || /下一页|下页/.test(tag)) return link;
   }
   return undefined;
+}
+
+/**
+ * Search results on Discuz X3 (Chiphell): a table of rows whose title sits in a `th`, the
+ * author and date under it, and the reply/visit counts in the last cells. The layout differs
+ * per skin, so every field is optional and a row is kept when it names a thread.
+ */
+export function parseSearchResultsLoose(html: string): Post[] {
+  const posts: Post[] = [];
+  for (const row of captureGroups(html, "<tr\\b[\\s\\S]*?</tr>")) {
+    // `&amp;` is how the page writes the separators of a query string; decoding it here lets the
+    // two `tid` forms below (and only them) name the thread.
+    const flat = row.replace(/&amp;/g, "&");
+    const tid =
+      /viewthread\.php\?[^"']*?\btid=(\d+)/.exec(flat)?.[1] ??
+      /[?&]tid=(\d+)/.exec(flat)?.[1] ??
+      /\/thread-(\d+)-/.exec(flat)?.[1];
+    if (!tid) continue;
+    // The title sits in the row's `th` on Discuz's own search table (Chiphell): its first linked
+    // text, not the whole cell — the cell also names the board after the subject. A skin that
+    // puts the subject in a plain cell instead is read by its longest linked text.
+    const th = /<th\b[^>]*>([\s\S]*?)<\/th>/i.exec(row)?.[1];
+    let title = "";
+    if (th) {
+      for (const a of th.matchAll(/<a\b[^>]*>([\s\S]*?)<\/a>/gi)) {
+        const text = textOf(a[1]);
+        if (text && !/^\d+$/.test(text)) {
+          title = text;
+          break;
+        }
+      }
+      if (!title) title = htmlDecode(th.replace(/<[^>]+>/g, "")).trim();
+    }
+    if (!title) {
+      for (const tag of captureGroups(row, "<a\\b[^>]*>[\\s\\S]*?</a>")) {
+        const text = htmlDecode(tag.replace(/<[^>]+>/g, "")).trim();
+        if (text.length > title.length && !/^\d+$/.test(text)) title = text;
+      }
+    }
+    if (!title || /^(主题|标题)/.test(title)) continue;
+    const author = /space-uid-(\d+)\.html"[^>]*>([^<]*)</.exec(row) ?? /space\.php\?uid=(\d+)"[^>]*>([^<]*)</.exec(row);
+    const at = /<(?:span|em)\b[^>]*>\s*(20\d{2}-\d{1,2}-\d{1,2}[^<]*)</.exec(row)?.[1]?.trim();
+    // Replies / views share one cell on the search table: `<a|strong>replies</a|strong> <em>views</em>`.
+    const nums = /<td\b[^>]*class="[^"]*\bnum\b[^"]*"[^>]*>[\s\S]*?<(?:strong|a)\b[^>]*>(\d+)<\/(?:strong|a)>[\s\S]*?<em\b[^>]*>(\d+)<\/em>/i.exec(row);
+    posts.push({
+      id: tid,
+      title,
+      uid: author?.[1],
+      author: author ? htmlDecode(author[2]).trim() : undefined,
+      at,
+      replies: Number(nums?.[1]) || 0,
+      views: Number(nums?.[2]) || 0,
+    });
+  }
+  return posts;
+}
+
+/**
+ * Chiphell's search answer is its own list, not Discuz's table: one `li` per hit inside
+ * `#threadlist`, the subject in its `h3`, then a line of "12 个回复 - 2086 次查看", the post's
+ * date, the author's `space-uid` link and the board. The board name sits in the same line as the
+ * author, so the title is read from the heading alone — never from the longest link in the row.
+ */
+export function parseChiphellSearch(html: string): Post[] {
+  const posts: Post[] = [];
+  const listAt = html.search(/id="threadlist"/i);
+  const scope = listAt >= 0 ? html.slice(listAt) : html;
+  for (const row of captureGroups(scope, "<li\\b[^>]*>[\\s\\S]*?</li>")) {
+    // The query string's separators arrive as `&amp;`; decoding them lets the plain `tid` form land.
+    const flat = row.replace(/&amp;/g, "&");
+    const tid = /viewthread[^"']*?\btid=(\d+)/.exec(flat)?.[1];
+    if (!tid) continue;
+    const heading = /<h3\b[^>]*>[\s\S]*?<\/h3>/i.exec(row)?.[0];
+    let title = heading ? textOf(heading) : "";
+    if (!title) {
+      for (const a of row.matchAll(/<a\b[^>]*>([\s\S]*?)<\/a>/gi)) {
+        const text = textOf(a[1]);
+        if (text.length > title.length && !/^\d+$/.test(text)) title = text;
+      }
+    }
+    if (!title) continue;
+    const author = /space-uid-(\d+)\.html"[^>]*>([^<]*)</.exec(row);
+    // `<span>2026-11-15 12:24</span>` — the first span of the row's meta line is the post's date.
+    const when = /<span>\s*(\d{4}-\d{1,2}-\d{1,2})(?:\s+(\d{1,2}:\d{2}))?\s*<\/span>/i.exec(row);
+    // Replies and views share one line: "12 个回复 - 2086 次查看".
+    const nums = /(\d+)\s*个回复\s*[-–—]?\s*(\d+)\s*次查看/.exec(row);
+    posts.push({
+      id: tid,
+      title,
+      uid: author?.[1],
+      author: author ? htmlDecode(author[2]).trim() : undefined,
+      at: when ? `${when[1]}${when[2] ? ` ${when[2]}` : ""}` : undefined,
+      replies: Number(nums?.[1]) || 0,
+      views: Number(nums?.[2]) || 0,
+    });
+  }
+  return posts;
 }
 
 export type Author = { id: string; name: string; avatar: string };
@@ -382,6 +612,61 @@ export function parseNotices(html: string): Post[] {
   return out;
 }
 
+/**
+ * Chiphell's notices (`home.php?mod=space&do=notice`): Discuz's list in a `div.nts`, one row per
+ * notice. Chiphell's skin names the row `dl id="notice_<id>"` and splits it in three — the
+ * sender's avatar, a `dt` with the 屏蔽 link and the time, and a `dd.ntc_body` with the sentence
+ * itself ("某人 回复了您的帖子 …") — while other Discuz skins use `li.nt`. Both are read, and a
+ * page that matches neither still yields one row per `dl` that names a notice.
+ */
+export function parseSpaceNotices(html: string): Post[] {
+  const out: Post[] = [];
+  const seen = new Set<string>();
+  const rowsNamed = [...html.matchAll(/<(dl|li)\b[^>]*\bid="notice_\d+"[^>]*>([\s\S]*?)<\/\1>/g)].map((m) => m[2]);
+  const rowsMarked = [...html.matchAll(/<li\b[^>]*class="[^"]*\bnt\b[^"]*"[^>]*>([\s\S]*?)<\/li>/g)].map((m) => m[1]);
+  const rows = rowsNamed.length > 0 ? rowsNamed : rowsMarked;
+  for (const row of rows) {
+    // The sentence only: the `dt` above it holds the 屏蔽 link and the time, which are chrome.
+    const body = /<dd\b[^>]*class="[^"]*\bntc_body\b[^"]*"[^>]*>([\s\S]*?)<\/dd>/.exec(row)?.[1]
+      ?? row.replace(/<dt\b[\s\S]*?<\/dt>/g, "");
+    // A notice links either the thread (`thread-123-1-1.html`) or the exact floor
+    // (`mod=redirect&goto=findpost&ptid=…&pid=…`).
+    const href = /href="([^"]*(?:thread-\d+|viewthread\.php\?[^"]*tid=\d+|(?:[?&]|&amp;)(?:ptid|tid)=\d+)[^"]*)"/.exec(body)?.[1]?.replace(/&amp;/g, "&");
+    const at = /<span\b[^>]*class="[^"]*\bxg1\b[^"]*"[^>]*>([^<]+)<\/span>/.exec(row)?.[1]?.trim()
+      ?? PM_TIME.exec(row)?.[0]
+      ?? "";
+    if (!href && !at) continue;
+    const tid = href ? /(?:ptid=|tid=|thread-)(\d+)/.exec(href)?.[1] ?? "" : "";
+    const pid = href ? /[?&]pid=(\d+)/.exec(href)?.[1] ?? "" : "";
+    // The first member link with visible text is the sender (the avatar's own link wraps an img).
+    const author = /space-(?:uid|username)-[\d%]+\.html"[^>]*>([^<]+)</.exec(body)?.[1]
+      ?? /mod=space&(?:amp;)?uid=\d+"[^>]*>([^<]+)</.exec(body)?.[1]
+      ?? "";
+    // The row's own sentence, without the trailing 查看 link and without the removed time.
+    const text = htmlToText(body)
+      .replace(/\s*\n\s*/g, " ")
+      .replace(at, "")
+      .replace(/\s*查看\s*$/, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!tid && !text) continue;
+    const key = `${tid}|${at}|${text.slice(0, 24)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id: tid,
+      title: text.slice(0, 90) || "有新提醒",
+      author: author ? htmlDecode(author).trim() : "提醒",
+      at,
+      lastReplyAt: at,
+      replies: 0,
+      views: 0,
+      ...(pid ? { focusPid: pid } : {}),
+    });
+  }
+  return out;
+}
+
 export function parseMyThreads(html: string): Post[] {
   const posts: Post[] = [];
   for (const row of captureGroups(html, "<tr>.*?</tr>")) {
@@ -443,54 +728,160 @@ export type PmMessage = { author: string; at: string; body: string; avatar?: str
 const PM_TIME = /\d{4}-\d{1,2}-\d{1,2} \d{1,2}:\d{2}/;
 
 /**
- * The correspondents in the private messages (`pm.php?filter=privatepm`): one row per
- * person, with the time of the latest message. Shaped as thread rows, so the list shows
- * them the same way; the row's title is the person's name.
+ * The correspondents in the private messages: one row per person, with the time of the latest
+ * message. Shaped as thread rows, so the list shows them the same way; the row's title is the
+ * person's name.
+ *
+ * Two pages feed it: 4d4y's `pm.php?filter=privatepm` (Discuz's `ul.pm_list`, the name in `cite`)
+ * and Chiphell's `home.php?mod=space&do=pm`, whose conversations link `subop=view&touid=N` and
+ * title the row in an `h3` instead. Both are read here, so the caller only says which site.
  */
 export function parsePmUsers(html: string): Post[] {
   const posts: Post[] = [];
+  const seen = new Set<string>();
   // 4d4y's pm.php shows the correspondents in ul.pm_list. `filter=newpm` is the
   // unread-only view (and is empty when nothing is unread); `privatepm` is the
   // full conversation list. Either way, no other li on the page is a contact.
-  const list = /<ul class="pm_list">([\s\S]*?)<\/ul>/.exec(html)?.[1];
-  if (!list) return posts;
-  for (const item of captureGroups(list, "<li[^>]*>.*?</li>")) {
-    const uid = /pm\.php\?uid=(\d+)(?:&amp;|&)filter=privatepm/.exec(item)?.[1];
-    // The name is the link in `cite`; the latest message's time follows it.
-    const name = /<cite><a href="space\.php\?uid=\d+"[^>]*>([^<]+)<\/a><\/cite>/.exec(item)?.[1];
+  const list = /<ul class="pm_list">([\s\S]*?)<\/ul>/.exec(html)?.[1] ?? html;
+  // Both `li` and `dl` rows are read: Chiphell's own template is not 4d4y's.
+  for (const item of [...list.matchAll(/<(li|dl)\b[^>]*>([\s\S]*?)<\/\1>/g)].map((m) => m[2])) {
+    const uid = /pm\.php\?uid=(\d+)(?:&amp;|&)filter=privatepm/.exec(item)?.[1]
+      ?? /(?:[?&]|&amp;)touid=(\d+)/.exec(item)?.[1];
+    // The name is the link in `cite` (4d4y) or in the row's own heading (Chiphell).
+    const name = /<cite><a href="space\.php\?uid=\d+"[^>]*>([^<]+)<\/a><\/cite>/.exec(item)?.[1]
+      ?? /<h3[^>]*>[\s\S]*?<a\b[^>]*>([^<]+)<\/a>/.exec(item)?.[1]
+      ?? /<a\b[^>]*href="[^"]*(?:space-(?:uid|username)-\d+\.html|mod=space&(?:amp;)?uid=\d+)[^"]*"[^>]*>([^<]+)<\/a>/.exec(item)?.[1];
     const at = PM_TIME.exec(item)?.[0];
-    if (!uid || !name || !at) continue;
+    if (!uid || !name || !at || seen.has(uid)) continue;
     const decoded = htmlDecode(name).trim();
+    seen.add(uid);
     posts.push({ id: uid, uid, title: decoded, author: decoded, at, excerpt: "" });
+  }
+  if (posts.length > 0) return posts;
+  // Chiphell files group messages in the same folder, and they have no correspondent: the row is
+  // `dl id="gpmlist_78"` with the text in `span id="p_gpmid_78"` and a 查看 link to `subop=viewg`.
+  // They are listed too (the folder really holds them); their id says how to open one.
+  for (const m of html.matchAll(/<dl\b[^>]*\bid="gpmlist_(\d+)"[^>]*>([\s\S]*?)<\/dl>/g)) {
+    const row = m[2];
+    const at = PM_TIME.exec(row)?.[0];
+    if (!at) continue;
+    const text = /<span\b[^>]*id="p_gpmid_\d+"[^>]*>([\s\S]*?)<\/span>/.exec(row)?.[1];
+    const title = (text ? htmlToText(text) : "").replace(/\s+/g, " ").replace(/\s*查看\s*$/, "").trim();
+    posts.push({
+      id: `gpm:${m[1]}`,
+      uid: `gpm:${m[1]}`,
+      title: title.slice(0, 90) || "群组消息",
+      author: "CHH",
+      at,
+      excerpt: "",
+    });
   }
   return posts;
 }
 
 /**
- * The messages with one correspondent (`pm.php?uid=N`), in the order the page lists them.
- * Each message is an `li`: its sender in `cite`, the time after it, the text in
- * `div.summary`, and the sender's avatar image. Date headings are `li`s without a sender.
+ * The messages with one correspondent, in the order the page lists them. Each message is an
+ * `li` (4d4y) or a block of its own (Chiphell): its sender, the time, the text and the sender's
+ * avatar. Date headings carry no sender and are skipped.
  */
 export function parsePmConversation(html: string): PmMessage[] {
   const messages: PmMessage[] = [];
   const list = /<ul class="pm_list">([\s\S]*?)<\/ul>/.exec(html)?.[1];
-  if (!list) return messages;
-  for (const item of captureGroups(list, "<li[^>]*>.*?</li>")) {
-    const author = /<cite>([\s\S]*?)<\/cite>/.exec(item)?.[1];
-    const at = PM_TIME.exec(item)?.[0];
-    const summary = /<div class="summary">([\s\S]*?)<\/div>/.exec(item)?.[1];
-    if (!author || !at || summary === undefined) continue;
-    const avatar = /<img src="([^"]+)"/.exec(item)?.[1];
+  if (list) {
+    for (const item of captureGroups(list, "<li[^>]*>.*?</li>")) {
+      const author = /<cite>([\s\S]*?)<\/cite>/.exec(item)?.[1];
+      const at = PM_TIME.exec(item)?.[0];
+      const summary = /<div class="summary">([\s\S]*?)<\/div>/.exec(item)?.[1];
+      if (!author || !at || summary === undefined) continue;
+      const avatar = /<img src="([^"]+)"/.exec(item)?.[1];
+      messages.push({
+        author: htmlToText(author),
+        at,
+        // Line breaks in the source are layout whitespace; only `<br>` makes a new line.
+        // The body stays HTML, as a thread reply's does, so both views decode it the same way.
+        body: unescapeNumericEntities(summary),
+        avatar: avatar ? htmlDecode(avatar) : undefined,
+      });
+    }
+    if (messages.length > 0) return messages;
+  }
+  // A conversation with nothing in it says so in one line — `div.emp`, "当前没有相应的短消息" —
+  // and names the person in its header instead. Read that as no messages, rather than letting the
+  // scan below take the page's own furniture (the 菜单/全部删除 toolbar, the footer's clock) for one.
+  if (/<div\b[^>]*class="[^"]*\bemp\b[^"]*"[^>]*>[\s\S]{0,200}?没有相应的短消息/.test(html)) return [];
+  // Chiphell's conversation (`home.php?mod=space&do=pm&subop=view&touid=N`) puts each message in a
+  // `dl` row inside the `pml` list: the face in `dd.m.avt`, then `dd.ptm.pm_c` — the time in a
+  // `span.xg1`, the sender as the first `space-uid` link, and the text in the `div` under them.
+  // The list's toolbar carries the same `pml` class as the list, so rows are read by their
+  // `dd.ptm.pm_c` cell and never by the wrapper.
+  for (const row of captureGroups(html, "<dl\\b[^>]*>[\\s\\S]*?</dl>")) {
+    const cell = /<dd\b[^>]*class="[^"]*\bpm_c\b[^"]*"[^>]*>([\s\S]*?)<\/dd>/.exec(row)?.[1];
+    if (!cell) continue;
+    const at = PM_TIME.exec(cell)?.[0];
+    const sender = /<a\b[^>]*href="[^"]*space-(?:uid|username)-\d+\.html"[^>]*>([^<]+)<\/a>/.exec(cell)?.[1]
+      ?? /<span\b[^>]*class="[^"]*\bz\b[^"]*"[^>]*>([^<]+)<\/span>/.exec(cell)?.[1];
+    if (!at || !sender) continue;
+    // The body is the block the text sits in; failing that, the cell without its time and name.
+    const body = /<div\b[^>]*class="[^"]*\bmtm\b[^"]*"[^>]*>([\s\S]*?)<\/div>/.exec(cell)?.[1]
+      ?? cell.replace(/<span\b[^>]*>[\s\S]*?<\/span>/g, "").replace(/<a\b[^>]*>[^<]*<\/a>/g, "");
+    const text = body.replace(PM_TIME, "").trim();
+    if (!text) continue;
+    const avatar = /<img\b[^>]*\bsrc="([^"]+)"/.exec(row)?.[1];
     messages.push({
-      author: htmlToText(author),
+      author: htmlToText(sender),
       at,
-      // Line breaks in the source are layout whitespace; only `<br>` makes a new line.
-      // The body stays HTML, as a thread reply's does, so both views decode it the same way.
-      body: unescapeNumericEntities(summary),
+      body: unescapeNumericEntities(text),
+      avatar: avatar ? htmlDecode(avatar) : undefined,
+    });
+  }
+  if (messages.length > 0) return messages;
+  // Anything else (a theme this page has not been seen in): read the blocks by their shared
+  // shape — a sender, a time, and the text — instead of by a class name it may not use.
+  for (const block of captureGroups(html, "<(?:dl|li|div)[^>]*>.*?</(?:dl|li|div)>")) {
+    if (!PM_TIME.test(block)) continue;
+    const at = PM_TIME.exec(block)![0];
+    const sender = /<cite[^>]*>([\s\S]*?)<\/cite>/.exec(block)?.[1]
+      ?? /<a\b[^>]*href="[^"]*(?:space-(?:uid|username)-\d+\.html|mod=space&(?:amp;)?uid=\d+)[^"]*"[^>]*>([^<]+)<\/a>/.exec(block)?.[1]
+      ?? /<h3[^>]*>[\s\S]*?<a\b[^>]*>([^<]+)<\/a>/.exec(block)?.[1];
+    if (!sender) continue;
+    const body = /<div[^>]*class="[^"]*\bsummary\b[^"]*"[^>]*>([\s\S]*?)<\/div>/.exec(block)?.[1]
+      ?? /<td[^>]*class="[^"]*t_f[^"]*"[^>]*>([\s\S]*?)<\/td>/.exec(block)?.[1]
+      ?? /<dd\b[^>]*>([\s\S]*?)<\/dd>/.exec(block)?.[1];
+    const text = body ?? htmlToText(block.replace(/<cite[\s\S]*?<\/cite>/g, "")).replace(at, "").trim();
+    if (!text.trim()) continue;
+    const avatar = /<img\b[^>]*\bsrc="([^"]+)"/.exec(block)?.[1];
+    messages.push({
+      author: htmlToText(sender),
+      at,
+      body: unescapeNumericEntities(text),
       avatar: avatar ? htmlDecode(avatar) : undefined,
     });
   }
   return messages;
+}
+
+/** Chiphell's private-message form (`home.php?mod=spacecp&ac=pm&op=showmsg`): where it posts, the
+ *  hidden values it carries (form hash, handlekey, touid…), and the field the text goes in. The
+ *  page is read rather than guessed: its action repeats a per-member handlekey. */
+export type PmForm = { action: string; fields: [string, string][]; messageField: string };
+
+export function parsePmForm(html: string): PmForm | undefined {
+  // Chiphell numbers the form (`id="pmform_0"`) so one page can hold several; the bare `pmform`
+  // of other themes is accepted too, and a page without either is read by its `ac=pm` action.
+  const form = /<form\b[^>]*id="pmform(?:_\d+)?"[\s\S]*?<\/form>/i.exec(html)?.[0]
+    ?? /<form\b[^>]*action="[^"]*ac=pm[^"]*"[\s\S]*?<\/form>/i.exec(html)?.[0];
+  if (!form) return undefined;
+  const action = /action="([^"]+)"/i.exec(form)?.[1]?.replace(/&amp;/g, "&");
+  const fields: [string, string][] = [];
+  for (const tag of form.matchAll(/<input\b[^>]*>/gi)) {
+    const type = /type="([^"]*)"/i.exec(tag[0])?.[1]?.toLowerCase() ?? "text";
+    if (type !== "hidden") continue;
+    const name = /name="([^"]+)"/i.exec(tag[0])?.[1];
+    if (!name) continue;
+    fields.push([name, htmlDecode(/value="([^"]*)"/i.exec(tag[0])?.[1] ?? "")]);
+  }
+  const messageField = /<textarea\b[^>]*name="([^"]+)"/i.exec(form)?.[1] ?? "message";
+  return { action: action ?? "", fields, messageField };
 }
 
 /** A login page's security questions (`logging.php?action=login`): the value the form posts as
@@ -511,17 +902,67 @@ export function parseLoginQuestions(html: string): { id: number; text: string }[
 export function parseUser(html: string, name: string): Author | undefined {
   // Discuz prints `(UID: 123)`, but the space page's own markup varies; a bare `UID: 123`
   // or a `space.php?uid=` link names the same member, and either is enough for the avatar URL.
+  // The profile header is read first: on Chiphell the `space-uid-N.html` links above it belong to
+  // whoever is signed in (their own face and space), not to the member whose page this is.
   const uid =
     /\(UID: (\d+)\)/.exec(html)?.[1] ??
     /\bUID:\s*(\d+)/.exec(html)?.[1] ??
     /space\.php\?uid=(\d+)/.exec(html)?.[1] ??
+    (() => {
+      const at = html.search(/\bid="uhd"/);
+      const header = at >= 0 ? html.slice(at) : "";
+      // Chiphell's 发送消息 link is `…&touid=<uid>`, which names the page's owner exactly.
+      return /\btouid=(\d+)/.exec(header)?.[1] ?? /space-uid-(\d+)\.html/.exec(header)?.[1];
+    })() ??
+    /space-uid-(\d+)\.html/.exec(html)?.[1] ??
     "";
-  const avatar =
-    /<div class="avatar">\s*<img[^>]*\bsrc="([^"]+)"/i.exec(html)?.[1] ??
-    /class="avatar"[^>]*>[\s\S]*?<img[^>]*\bsrc="([^"]+)"/i.exec(html)?.[1] ??
-    "";
+  const avatar = ownerAvatar(html, uid);
   if (!uid && !avatar) return undefined;
   return { id: uid, name, avatar: avatar ? htmlDecode(avatar) : "" };
+}
+
+/** The first `class="user_avatar"` image inside `scope`. */
+function avatarImage(scope: string): string | undefined {
+  return /<img\b(?=[^>]*\bclass="[^"]*\buser_avatar\b[^"]*")[^>]*\bsrc="([^"]+)"/i.exec(scope)?.[1];
+}
+
+/**
+ * A member's avatar on their own page.
+ *
+ * Chiphell draws the *signed-in* reader's face in the site header (`#um`) and the page owner's in
+ * the profile header (`#uhd`), so the first `user_avatar` on the page is somebody else's whenever
+ * a session is open — every profile then showed the reader's own picture. The owner's block is
+ * read first; failing that, the address itself is matched, since Discuz files an avatar under the
+ * member's number (`data/avatar/000/31/51/31_…` for uid 315131).
+ */
+function ownerAvatar(html: string, uid: string): string | undefined {
+  // 4d4y's space page: `<div class="avatar"><img …>`.
+  const own = /<div class="avatar">\s*<img[^>]*\bsrc="([^"]+)"/i.exec(html)?.[1];
+  if (own) return own;
+  const at = html.search(/\bid="uhd"/);
+  if (at >= 0) {
+    const inHeader = avatarImage(html.slice(at));
+    if (inHeader) return inHeader;
+  }
+  if (uid) {
+    const path = avatarPath(uid);
+    if (path) {
+      const byUid = new RegExp(`<img\\b[^>]*\\bsrc="([^"]*${path}[^"]*)"`).exec(html)?.[1];
+      if (byUid) return byUid;
+    }
+  }
+  return avatarImage(html);
+}
+
+/**
+ * The path segments Discuz builds from a member's number: nine digits, cut 3-2-2-2. `315131`
+ * becomes `000/31/51/31`, which is what its avatar file's address carries — the one part of the
+ * page that names its owner no matter which header the picture sits in.
+ */
+export function avatarPath(uid: string): string {
+  if (!/^\d+$/.test(uid)) return "";
+  const nine = uid.padStart(9, "0");
+  return nine.length > 9 ? "" : `${nine.slice(0, 3)}/${nine.slice(3, 5)}/${nine.slice(5, 7)}/${nine.slice(7, 9)}`;
 }
 
 /** What a user's profile page says about them, for the account menu. A field the page lacks is absent. */
@@ -550,25 +991,57 @@ export function parseProfile(html: string, name: string): Profile {
     const value = captureGroups(html, pattern, true)[0]?.trim();
     return value ? htmlDecode(value) : undefined;
   };
+  // Chiphell prints the same facts as `<li><em>label</em>value</li>` (Discuz X3.5's own profile
+  // block) instead of 4d4y's `label: value` lines, so each field has a second pattern. A field
+  // the page lacks stays absent, and the card simply leaves its row out.
+  const em = (label: string): string | undefined => {
+    const value = new RegExp(`<em[^>]*>\\s*${label}[^<]*</em>\\s*([^<]*)`).exec(html)?.[1]
+      ?.replace(/&nbsp;/g, " ")
+      .trim();
+    return value ? htmlDecode(value) : undefined;
+  };
+  const group = field('用户组: <a[^>]*>([^<]+)</a>')
+    ?? (() => {
+      const raw = /<em[^>]*>\s*用户组[^<]*<\/em>\s*<span[^>]*>([\s\S]*?)<\/span>/.exec(html)?.[1];
+      const text = raw ? htmlDecode(raw.replace(/<[^>]*>/g, "")).trim() : "";
+      return text || undefined;
+    })();
+  const onlineTotal = field('总计在线 <em>([^<]+)</em> 小时') ?? em("在线时间")?.replace(/\s*小时$/, "");
+  // Chiphell's own counters: 回帖数 names what 4d4y calls 帖子, and 邪恶指数 is its 威望.
+  const replyCount = /回帖数\s*([\d,]+)/.exec(html)?.[1]?.replace(/,/g, "");
+  const evil = /邪恶指数<\/em>\s*([\d,]+)/.exec(html)?.[1]?.replace(/,/g, "");
   return {
     avatar: parseUser(html, name)?.avatar,
-    group: field('用户组: <a[^>]*>([^<]+)</a>'),
-    registered: field('<li>注册日期: ([^<]+)</li>'),
-    lastVisit: field('<li>上次访问: ([^<]+)</li>'),
-    lastPost: field('<li>最后发表: ([^<]+)</li>'),
+    group,
+    registered: field('<li>注册日期: ([^<]+)</li>') ?? em("注册时间"),
+    lastVisit: field('<li>上次访问: ([^<]+)</li>') ?? em("最后访问"),
+    lastPost: field('<li>最后发表: ([^<]+)</li>') ?? em("上次发表时间"),
     postLevel: field('<li>发帖数级别: ([^<]*?)\\s*(?:<img[^>]*>\\s*)?</li>'),
     readPermission: field('<li>阅读权限: ([^<]+)</li>'),
-    posts: field('<li>帖子: (\\d+) 篇'),
+    posts: field('<li>帖子: (\\d+) 篇') ?? replyCount,
     dailyPosts: field('平均每日发帖: ([^<]+?) 篇'),
     essence: field('<li>精华: (\\d+) 篇'),
     pageViews: field('<li>页面访问量: (\\d+)'),
-    onlineTotal: field('总计在线 <em>([^<]+)</em> 小时'),
+    onlineTotal,
     onlineThisMonth: field('本月在线 <em>([^<]+)</em> 小时'),
-    credits: field('<h3 class="blocktitle lightlink">积分: (\\d+)</h3>'),
-    prestige: field('威望: (\\d+)'),
+    credits: field('<h3 class="blocktitle lightlink">积分: (\\d+)</h3>') ?? em("积分"),
+    prestige: field('威望: (\\d+)') ?? evil,
     money: field('金钱: (\\d+)'),
   };
 }
+
+/**
+ * An avatar path as an absolute address. Chiphell's pages link `./data/avatar/…` (a relative
+ * path with a `?ts=` stamp), so a bare src is not usable as an image address; 4d4y already
+ * prints a full URL, which is returned as it is.
+ */
+export function absoluteAvatar(src: string, base: string): string {
+  const clean = htmlDecode(src).split("?")[0];
+  const url = absoluteUrl(clean, base);
+  // The board's pages are served over https; an http avatar would be blocked as mixed content.
+  return /^http:\/\/([a-z0-9-]+\.)*chiphell\.com\//i.test(url) ? url.replace(/^http:/, "https:") : url;
+}
+
 
 /**
  * A page's HTML as plain text, for quoting (the Swift app quotes Markdown). Whitespace
@@ -662,7 +1135,8 @@ export function threadIdFromLink(href: string): string | undefined {
 export function parseThreadPageInfo(html: string): { title?: string; fid?: string; lastPage?: number } {
   const subject = /<span id="thread_subject">([\s\S]*?)<\/span>/.exec(html)?.[1];
   const pageTitle = /<title>([\s\S]*?)<\/title>/i.exec(html)?.[1];
-  const fid = /forumdisplay\.php\?fid=(\d+)/.exec(html)?.[1];
+  // The board's fid: query-style navigation on 4d4y, rewritten `forum-312-1.html` on Chiphell.
+  const fid = /forumdisplay\.php\?fid=(\d+)/.exec(html)?.[1] ?? /forum-(\d+)-\d+\.html/.exec(html)?.[1];
   let fromTitle = pageTitle?.replace(/\s+-\s+[^-]*$/, "");
   const channel = fid ? new RegExp(`forumdisplay\\.php\\?fid=${fid}"[^>]*>([^<]+)</a>`).exec(html)?.[1]?.trim() : undefined;
   if (fromTitle && channel) {
@@ -756,8 +1230,12 @@ function linkifySegment(text: string): string {
  * `<a href="javascript:;"><img onclick="zoom(this, 'full.jpg')" src="thumb">`;
  * the full picture is in `zoom`, else `file=`, else `src=` (a placeholder such
  * as a loading image is skipped for `file=`). A picture is its own block that
- * fills the column; smilies keep their size. */
-export function fixImages(html: string, displayPx = 0): string {
+ * fills the column; smilies are drawn at their own size — which 4d4y's small GIFs
+ * happen to get right and Chiphell's large ones do not, so `site` caps those. */
+/** The box a Chiphell smiley is drawn in, in points: about one line of the reading text. */
+const SMILEY_POINTS = 26;
+
+export function fixImages(html: string, displayPx = 0, site: Site = currentSite()): string {
   // Discuz's hidden attachment spans and their menus are not content: the
   // TextView does not hide `display: none`, so they would show (as the small
   // attachment icons).
@@ -774,7 +1252,7 @@ export function fixImages(html: string, displayPx = 0): string {
     const src = /\bsrc="([^"]*)"/i.exec(attrs)?.[1];
     const file = /\bfile="([^"]+)"/i.exec(attrs)?.[1];
     const zoom = /zoom\(this,\s*'([^']+)'/i.exec(attrs)?.[1];
-    const placeholder = !src || /loading|none\.gif|common\/|smilies\//i.test(src);
+    const placeholder = !src || /loading|none\.gif|common\/|smil(?:ey|ies)\//i.test(src);
     // `zoom()` points at the multi-megabyte original. The page already carries
     // a small copy for display; use it here and keep the original only for the
     // full-screen viewer, so a picture appears quickly on a phone connection.
@@ -782,13 +1260,20 @@ export function fixImages(html: string, displayPx = 0): string {
     const full = zoom ?? small;
     if (!small) return whole;
     if (/images\/(default|attachicons|common)\//i.test(small)) return "";
-    if (/smilies\//i.test(small)) {
+    // Discuz files an emoticon under `image/smilies/` in one skin and `image/smiley/` in another —
+    // Chiphell uses the singular, which the plural-only test below missed, so its smileys took the
+    // picture path and were drawn at their own size (Chiphell ships big ones: a 200-point face in
+    // the middle of a reply). Both spellings are emoticons now.
+    if (/smil(?:ey|ies)\//i.test(small)) {
       const kept = attrs
         .replace(/\bsrc="[^"]*"/i, "")
         .replace(/\bfile="[^"]*"/i, "")
         .replace(/\bonclick="[^"]*"/i, "")
+        // Chiphell's faces are drawn at one line's height, so any size the page wrote is dropped.
+        .replace(site === "chiphell" ? /\s(width|height)="[^"]*"/gi : /$^/, "")
         .replace(/\s+/g, " ").trim();
-      return `<img src="${small}"${kept ? " " + kept : ""}>`;
+      const size = site === "chiphell" ? ` width="${SMILEY_POINTS}"` : "";
+      return `<img src="${small}"${size}${kept ? " " + kept : ""}>`;
     }
     // A picture fills the column, so it is drawn at that column's pixel width. The page's copy is
     // sized for a desktop sidebar — a 300-pixel thumbnail stretched over a 1000-pixel column is
@@ -797,7 +1282,7 @@ export function fixImages(html: string, displayPx = 0): string {
     // No inline style: the text view's HTML reader did not take it, and a body laid out at the
     // picture's own size pushed the players out of reach.
     const body = displayPx > 0 ? sharperCopy(small, displayPx) : small;
-    const original = absoluteUrl(full ?? small, HOST_BASE);
+    const original = absoluteUrl(full ?? small, hostBase());
     const kept = attrs
       .replace(/\bsrc="[^"]*"/i, "")
       .replace(/\bfile="[^"]*"/i, "")
@@ -908,16 +1393,22 @@ export function attachmentLinks(html: string): Attachment[] {
 export function isAttachmentUrl(href: string): boolean {
   let url: URL;
   try {
-    url = new URL(href, HOST_BASE);
+    url = new URL(href, hostBase());
   } catch {
     return false;
   }
   if (url.protocol !== "https:" && url.protocol !== "http:") return false;
-  if (url.hostname !== "4d4y.com" && !url.hostname.endsWith(".4d4y.com")) return false;
+  if (!/^([a-z0-9-]+\.)*(4d4y|chiphell)\.com$/i.test(url.hostname)) return false;
   return /(^|\/)(attachment|attach)\.php$/.test(url.pathname) || url.searchParams.get("mod") === "attachment";
 }
 
-/** The forum's base URL, for relative paths (`DiscuzAPI.host`). */
+/** The base URL of the forum being read, for relative paths: images and links on a
+ *  Chiphell page must resolve against chiphell.com, not against 4d4y. */
+export function hostBase(): string {
+  return SITES[currentSite()].base;
+}
+
+/** 4d4y's base URL: kept for the callers that name it directly. */
 export const HOST_BASE = "https://www.4d4y.com/forum/";
 
 /** The attachment id Discuz gives a block (`aid123`) or its link (`aid=123`), if either is there. */
@@ -938,7 +1429,7 @@ function firstAttachmentUrl(html: string): string | undefined {
 
 /** A picture that fills the column and opens its own picture on a press, as `fixImages` draws one. */
 function pictureBlock(url: string): string {
-  const src = escapeAttr(absoluteUrl(url, HOST_BASE));
+  const src = escapeAttr(absoluteUrl(url, hostBase()));
   return `<p><a href="${src}"><img src="${src}" width="100%"></a></p>`;
 }
 
@@ -979,4 +1470,111 @@ export function showAttachedPictures(html: string, isPicture: (url: string) => b
     at = end;
   }
   return out + anchorsToPictures(html.slice(at), isPicture);
+}
+
+// ---------------------------------------------------------------------------
+// A looser reader for Discuz! X skins other than 4d4y's own (Chiphell): the row
+// shape differs (rewritten `thread-123-1-1.html` links, `tbody id="normalthread_…"`,
+// `td.t_f` bodies), so the fields are gathered by pattern rather than by one exact
+// template. 4d4y keeps its exact parser above; these only run when it finds nothing.
+// ---------------------------------------------------------------------------
+
+/** The tid in a thread link of either flavour: rewritten (`thread-123-1-1.html`) or `viewthread.php?tid=123`. */
+const THREAD_ID = /(?:thread-(\d+)-\d+-\d+\.html|viewthread\.php\?(?:[^"'&]*&(?:amp;)?)*tid=(\d+))/;
+
+/** The `<tbody>` blocks of a thread list, one per thread (pinned ones included). */
+function threadRows(html: string): { tid: string; row: string; pinned: boolean }[] {
+  const rows: { tid: string; row: string; pinned: boolean }[] = [];
+  const re = /<tbody\b[^>]*\bid="(sticky|normal)thread_(\d+)"[^>]*>([\s\S]*?)<\/tbody>/gi;
+  for (const m of html.matchAll(re)) {
+    rows.push({ tid: m[2], row: m[3], pinned: m[1].toLowerCase() === "sticky" });
+  }
+  if (rows.length > 0) return rows;
+  // A skin without ids: every <tr> that links a thread once.
+  for (const m of html.matchAll(/<tr\b[\s\S]*?<\/tr>/gi)) {
+    const tid = THREAD_ID.exec(m[0]);
+    if (!tid) continue;
+    rows.push({ tid: tid[1] ?? tid[2], row: m[0], pinned: false });
+  }
+  return rows;
+}
+
+function textOf(html: string): string {
+  return htmlDecode(html.replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim();
+}
+
+/** The threads on a Chiphell forum page. Its rows are Discuz's own:
+ *  `<tbody id="normalthread_TID">` … `<a class="… xst">title</a>`, a `td.by` with
+ *  `space-uid-N.html` and `<em><span>date</span></em>`, and a `td.num` with
+ *  `<a>replies</a><em>views</em>`. */
+export function parsePostsLoose(html: string, order: "dateline" | "lastpost" = "lastpost", fid?: string): Post[] {
+  const posts: Post[] = [];
+  for (const { tid, row, pinned } of threadRows(html)) {
+    const anchor = /<a\b[^>]*class="[^"]*\bxst\b[^"]*"[^>]*>([\s\S]*?)<\/a>/.exec(row);
+    const title = anchor ? textOf(anchor[1]) : "";
+    if (!title) continue;
+    const author = /space-uid-(\d+)\.html[^>]*>([^<]+)<\/a>/.exec(row) ?? /space\.php\?uid=(\d+)[^>]*>([^<]+)<\/a>/.exec(row);
+    // The first date in a row is when the thread started, the last one is its newest reply.
+    const dates = [...row.matchAll(/(\d{4}-\d{1,2}-\d{1,2})\s+(\d{1,2}:\d{2})/g)];
+    const first = dates[0];
+    const lastDate = dates.length > 1 ? dates[dates.length - 1] : undefined;
+    const num = /<td\b[^>]*class="[^"]*\bnum\b[^"]*"[^>]*>([\s\S]*?)<\/td>/.exec(row)?.[1] ?? "";
+    const replies = /<a\b[^>]*>\s*(\d+)\s*<\/a>/.exec(num)?.[1];
+    const views = /<em>\s*(\d+)\s*<\/em>/.exec(num)?.[1];
+    posts.push({
+      id: tid,
+      title,
+      uid: author?.[1],
+      author: author?.[2] ? htmlDecode(author[2]).trim() : undefined,
+      at: first ? `${first[1]} ${first[2]}` : undefined,
+      replies: Number(replies) || 0,
+      views: Number(views) || 0,
+      lastReplyAt: lastDate ? `${lastDate[1]} ${lastDate[2]}` : undefined,
+      pinned: pinned || undefined,
+      ...(fid ? { fid } : {}),
+      ...(ATTACH_MARK.test(row) && !AGREE_MARK.test(row) ? { hasImages: true } : {}),
+    });
+  }
+  return posts;
+}
+
+/** The replies on a thread page of a skin whose rows differ from 4d4y's. */
+export function parseRepliesLoose(html: string): Reply[] {
+  const replies: Reply[] = [];
+  const starts = [...html.matchAll(/<div\b[^>]*\bid="post_(\d+)"/gi)];
+  for (let i = 0; i < starts.length; i++) {
+    const from = starts[i].index ?? 0;
+    const to = i + 1 < starts.length ? starts[i + 1].index ?? html.length : html.length;
+    const block = html.slice(from, to);
+    const pid = starts[i][1];
+    const author = /<a\b[^>]*href="[^"]*(?:space-uid-\d+|space\.php\?uid=\d+)[^"]*"[^>]*>([^<]+)<\/a>/i.exec(block);
+    const uid = /(?:space-uid-(\d+)|space\.php\?uid=(\d+))/.exec(block);
+    const at =
+      /发表于\s*([^<<]{4,20})/.exec(block)?.[1]?.trim() ??
+      /(\d{4}-\d{1,2}-\d{1,2}(?:\s+\d{1,2}:\d{2})?)/.exec(block)?.[1];
+    // Discuz's own floor number: `<a id="postnumPID"><em>3</em><sup>#</sup></a>`.
+    const seq =
+      /<a\b[^>]*\bid="postnum\d+"[^>]*>[\s\S]*?<em>\s*(\d+)\s*<\/em>/i.exec(block)?.[1] ??
+      /<span\b[^>]*class="[^"]*\bfloor\b[^"]*"[^>]*>\s*#?(\d+)/i.exec(block)?.[1];
+    // The body: `td.t_f#postmessage_ID` on Discuz's own skin, a `postmessage` div elsewhere.
+    const body =
+      /<td\b[^>]*\bid="postmessage_\d+"[^>]*>([\s\S]*?)<\/td>/i.exec(block)?.[1] ??
+      /<div\b[^>]*class="[^"]*\bpostmessage\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i.exec(block)?.[1] ??
+      "";
+    if (!body) continue;
+    replies.push({
+      id: pid,
+      author: {
+        id: uid?.[1] ?? uid?.[2] ?? "",
+        name: author ? htmlDecode(author[1]).trim() : "",
+        // Discuz draws the poster's own avatar in the floor's card.
+        // Chiphell writes src before class; match either order without relying on it.
+        avatar: /<img\b(?=[^>]*\bclass="[^"]*\buser_avatar\b[^"]*")[^>]*\bsrc="([^"]+)"/i.exec(block)?.[1] ?? "",
+      },
+      at: at ?? "",
+      seq: seq ? Number(seq) : i + 1,
+      body: unescapeNumericEntities(body),
+    });
+  }
+  return replies;
 }

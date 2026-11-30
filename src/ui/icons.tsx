@@ -55,6 +55,43 @@ export function SidebarIcon(props: { size: number }) {
   return <Image src={sidebarSvg} style={{ width: props.size, height: props.size }} />;
 }
 
+/**
+ * The 用户 button's face while no board is open: a head and shoulders with three short rules.
+ * It is drawn like the rail's other line icons — in `palette().muted`, never a fixed grey — so a
+ * theme change recolours it with the clock and the gear. The old `user.svg` baked `#6b6b70` into
+ * the picture, which is why this one icon stayed grey in every theme.
+ */
+export function UsersIcon(props: { size: number }) {
+  return (
+    <Canvas
+      style={{ width: props.size, height: props.size }}
+      draw={(cx) => {
+        // The source artwork is a 24-unit square; scale every coordinate from it, not from the
+        // canvas's device-pixel size, or the glyph would be drawn several times too large.
+        const s = props.size / 24;
+        cx.strokeStyle = palette().muted;
+        cx.lineWidth = 1.8 * s;
+        cx.lineCap = "round";
+        cx.lineJoin = "round";
+        cx.beginPath();
+        cx.arc(8 * s, 7.5 * s, 3.6 * s, 0, Math.PI * 2);
+        cx.stroke();
+        cx.beginPath();
+        cx.moveTo(1.8 * s, 20.4 * s);
+        cx.quadraticCurveTo(1.8 * s, 14.8 * s, 8 * s, 14.8 * s);
+        cx.quadraticCurveTo(14.2 * s, 14.8 * s, 14.2 * s, 20.4 * s);
+        cx.stroke();
+        for (const [from, to, y] of [[16.6, 22.2, 7.2], [16.6, 22.2, 11.6], [16.6, 20.4, 16]]) {
+          cx.beginPath();
+          cx.moveTo(from * s, y * s);
+          cx.lineTo(to * s, y * s);
+          cx.stroke();
+        }
+      }}
+    />
+  );
+}
+
 const LINE = 1.25;
 
 /** A five-pointed star; `filled` paints it solid, otherwise it is an outline. */

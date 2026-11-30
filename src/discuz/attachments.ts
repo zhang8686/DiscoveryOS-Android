@@ -1,4 +1,4 @@
-import { HOST_BASE } from "./parse";
+import { hostBase } from "./parse";
 import { cookieHeader } from "./cookies";
 import { USER_AGENT } from "./encoding";
 import { fetchLogged } from "../net/traffic";
@@ -37,7 +37,7 @@ export async function attachmentIsPicture(url: string): Promise<boolean> {
   // the connection open would otherwise hold it — and one of the download slots behind it — long
   // after this answer gave up, while every attachment of the page piled up another.
   const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-  const request = fetch(new URL(url, HOST_BASE).href, {
+  const request = fetch(new URL(url, hostBase()).href, {
     method: "HEAD",
     headers: { "User-Agent": USER_AGENT, ...(cookie ? { Cookie: cookie } : {}) },
     ...(controller ? { signal: controller.signal } : {}),
@@ -205,7 +205,7 @@ export async function fetchAttachmentFile(url: string, name: string): Promise<Fe
 async function fetchAttachmentOnce(url: string, name: string): Promise<FetchedAttachment> {
   const cookie = cookieHeader();
   const { response, bytes } = await fetchLogged(
-    new URL(url, HOST_BASE).href,
+    new URL(url, hostBase()).href,
     { headers: { "User-Agent": USER_AGENT, ...(cookie ? { Cookie: cookie } : {}) } },
     undefined,
     90_000,

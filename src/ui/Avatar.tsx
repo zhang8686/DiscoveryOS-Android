@@ -1,4 +1,5 @@
 import { Image, signal, View } from "nsh";
+import { imageSource } from "../discuz/avatarImage";
 import { palette } from "./appearance";
 import { PixelDino } from "./PixelArt";
 
@@ -15,7 +16,10 @@ export function Avatar(props: {
   // The address that failed, not a plain boolean: a row recycled onto another member asks for a
   // different face, and that one must be tried (a boolean would keep the dinosaur for good).
   const failedFor = signal<string | undefined>(undefined);
-  const showsPicture = () => !!props.url && props.url.length > 0 && failedFor() !== props.url;
+  // Chiphell's faces come through the site's own page (see `avatarImage`): this returns the data
+  // URL once it has arrived, and the picture's own address until then.
+  const src = () => (props.url ? imageSource(props.url) : "");
+  const showsPicture = () => !!props.url && props.url.length > 0 && failedFor() !== src();
   return (
     <View
       onPress={props.onPress}
@@ -33,9 +37,9 @@ export function Avatar(props: {
       <PixelDino size={Math.round(props.size * 0.9)} />
       {showsPicture() ? (
         <Image
-          src={props.url!}
+          src={src()}
           fadeDuration={120}
-          onError={() => failedFor.set(props.url)}
+          onError={() => failedFor.set(src())}
           style={{ position: "absolute", left: 0, top: 0, width: props.size, height: props.size, objectFit: "cover" }}
         />
       ) : null}

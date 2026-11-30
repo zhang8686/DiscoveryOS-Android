@@ -236,7 +236,11 @@ export function ReplyBox(props: {
         </View>
       ) : null}
       {}
-      <View style={{ flexDirection: "row", alignItems: collapsed() ? "center" : "flex-end", gap: 8, flexShrink: 0 }}>
+      {/* Three layers, one under the other: the quote / reply-to chips (just above), the text, and
+          the actions. The field keeps the box's whole width — sharing its row with the buttons is
+          what left the editor a narrow slit between 清空, 图片, 附件 and 发送. Collapsed, the box is
+          one line and there is no text to make room for, so the actions appear with the focus. */}
+      <View style={{ alignSelf: "stretch", gap: 6 }}>
         <Input
           ref={(n) => {
             field = n as unknown as { focus(): void; blur(): void };
@@ -256,7 +260,7 @@ export function ReplyBox(props: {
             fieldHeight.set(Math.min(ceiling, Math.max(floor, Math.ceil(size.height) + 8)))
           }
           style={{
-            flex: 1,
+            alignSelf: "stretch",
             height: collapsed() ? ONE_LINE : Math.min(fieldHeight(), fieldCeiling()),
             padding: 4,
             paddingLeft: 7,
@@ -268,58 +272,65 @@ export function ReplyBox(props: {
             backgroundColor: "transparent",
           }}
         />
-        {props.draft().length > 0 ? (
-          <View
-            onPress={() => {
-              inserted = null;
-              props.onDraft("");
-              field?.focus();
-            }}
-            accessibilityLabel="清空"
-            tooltip={hint("清空输入")}
-            style={{ width: 32, height: 28, flexShrink: 0, alignItems: "center", justifyContent: "center", borderRadius: 6, backgroundColor: palette().surface }}
-          >
-            <Text style={{ fontSize: 18, color: palette().muted }}>×</Text>
-          </View>
-        ) : null}
-        {props.onAttach ? (
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
-            <View onPress={pickImages} accessibilityLabel="添加图片" tooltip={hint("添加图片")}
-              style={{ width: 32, height: 28, alignItems: "center", justifyContent: "center", borderRadius: 6, backgroundColor: palette().surface }}>
-              <LineIcon name="image" size={17} />
+        {collapsed() ? null : (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            {/* Left of the action row: the words' own controls — clear, and how many files wait. */}
+            <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 }}>
+              {props.draft().length > 0 ? (
+                <View
+                  onPress={() => {
+                    inserted = null;
+                    props.onDraft("");
+                    field?.focus();
+                  }}
+                  accessibilityLabel="清空"
+                  tooltip={hint("清空输入")}
+                  style={{ width: 32, height: 28, flexShrink: 0, alignItems: "center", justifyContent: "center", borderRadius: 6, backgroundColor: palette().surface }}
+                >
+                  <Text style={{ fontSize: 18, color: palette().muted }}>×</Text>
+                </View>
+              ) : null}
+              {props.uploading?.() ? (
+                <View style={{ height: 26, flexDirection: "row", alignItems: "center", gap: 6 }}>
+                  <Text style={{ fontSize: 12, color: palette().muted }}>正在上传…</Text>
+                  <RefreshIcon size={12} spinning={true} />
+                </View>
+              ) : null}
+              {pictures().length > 0 && !props.uploading?.() ? (
+                <View style={{ height: 26, justifyContent: "center", minWidth: 0 }}>
+                  <Text style={{ fontSize: 12, color: palette().muted, numberOfLines: 1 }}>
+                    {`已添加 ${pictures().length} 个附件`}
+                  </Text>
+                </View>
+              ) : null}
             </View>
-            <View onPress={pickFiles} accessibilityLabel="添加附件" tooltip={hint("添加附件")}
-              style={{ width: 32, height: 28, alignItems: "center", justifyContent: "center", borderRadius: 6, backgroundColor: palette().surface }}>
-              <LineIcon name="paperclip" size={17} />
+            {props.onCancel && (props.cancelShown?.() ?? true) ? (
+              <View onPress={props.onCancel} accessibilityLabel="取消" style={{ height: 26, justifyContent: "center", paddingHorizontal: 6 }}>
+                <Text style={{ fontSize: 13, color: palette().muted }}>取消</Text>
+              </View>
+            ) : null}
+            {props.onAttach ? (
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                <View onPress={pickImages} accessibilityLabel="添加图片" tooltip={hint("添加图片")}
+                  style={{ width: 34, height: 30, alignItems: "center", justifyContent: "center", borderRadius: 6, backgroundColor: palette().surface }}>
+                  <LineIcon name="image" size={17} />
+                </View>
+                <View onPress={pickFiles} accessibilityLabel="添加附件" tooltip={hint("添加附件")}
+                  style={{ width: 34, height: 30, alignItems: "center", justifyContent: "center", borderRadius: 6, backgroundColor: palette().surface }}>
+                  <LineIcon name="paperclip" size={17} />
+                </View>
+              </View>
+            ) : null}
+            <View
+              onPress={sendable() ? props.onSend : undefined}
+              accessibilityLabel="发送"
+              tooltip={hint("发送 (⌘Enter)")}
+              style={{ width: 34, height: 30, alignItems: "center", justifyContent: "center", padding: 4 }}
+            >
+              {props.sending() ? <RefreshIcon size={18} spinning={true} /> : <PlaneIcon size={18} enabled={() => sendable()} />}
             </View>
           </View>
-        ) : null}
-        {props.uploading?.() ? (
-          <View style={{ height: 26, flexDirection: "row", alignItems: "center", gap: 6 }}>
-            <Text style={{ fontSize: 12, color: palette().muted }}>正在上传…</Text>
-            <RefreshIcon size={12} spinning={true} />
-          </View>
-        ) : null}
-        {pictures().length > 0 && !props.uploading?.() ? (
-          <View style={{ height: 26, justifyContent: "center" }}>
-            <Text style={{ fontSize: 12, color: palette().muted }}>
-              {`已添加 ${pictures().length} 个附件`}
-            </Text>
-          </View>
-        ) : null}
-        {props.onCancel && (props.cancelShown?.() ?? true) ? (
-          <View onPress={props.onCancel} accessibilityLabel="取消" style={{ height: 26, justifyContent: "center", paddingHorizontal: 6 }}>
-            <Text style={{ fontSize: 13, color: palette().muted }}>取消</Text>
-          </View>
-        ) : null}
-        <View
-          onPress={sendable() ? props.onSend : undefined}
-          accessibilityLabel="发送"
-          tooltip={hint("发送 (⌘Enter)")}
-          style={{ padding: 4, paddingRight: 7 }}
-        >
-          {props.sending() ? <RefreshIcon size={18} spinning={true} /> : <PlaneIcon size={18} enabled={() => sendable()} />}
-        </View>
+        )}
       </View>
     </View>
   );

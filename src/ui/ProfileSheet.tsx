@@ -1,8 +1,10 @@
 import { effect, signal, Text, View, windowSize } from "nsh";
 import { loadProfile } from "../discuz/forum";
-import type { Profile } from "../discuz/parse";
+import { SITES, type Site } from "../discuz/site";
+import { absoluteAvatar, type Profile } from "../discuz/parse";
 import { palette } from "./appearance";
 import { Avatar } from "./Avatar";
+import { profileLabel } from "./profileLabels";
 
 /** The profile's text fields (not the avatar, and not the catch-all `extra` list). */
 type ProfileField = Exclude<keyof Profile, "avatar">;
@@ -43,6 +45,9 @@ export function ProfileSheet(props: {
   uid?: string;
   name: string;
   avatar?: string;
+  /** The forum the member belongs to. A floor in a Chiphell thread opens Chiphell's card even
+   *  while another board was the last one to set the app's current site. */
+  site: Site;
   onMessage?: () => void;
   onClose: () => void;
 }) {
@@ -52,11 +57,12 @@ export function ProfileSheet(props: {
 
   effect(() => {
     let live = true;
-    loadProfile(props.name)
+    const site = props.site;
+    loadProfile(props.name, site, props.uid)
       .then((p) => {
         if (!live) return;
         data.set(p);
-        if (p.avatar && !picture()) picture.set(p.avatar);
+        if (p.avatar && !picture()) picture.set(absoluteAvatar(p.avatar, SITES[site].base));
       })
       .catch(() => {
         if (live) failed.set(true);
@@ -101,7 +107,7 @@ export function ProfileSheet(props: {
         {data() ? (
           <View style={{ gap: 1 }}>
             {rows().map((row) => (
-              <Row label={row.label} value={row.value} />
+              <Row label={profileLabel(row.label, props.site)} value={row.value} />
             ))}
           </View>
         ) : failed() ? (

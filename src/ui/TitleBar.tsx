@@ -144,7 +144,14 @@ export function SearchControl(props: SearchProps) {
             onSubmit={({ text }: { text: string }) => props.onSubmit(text)}
             returnKeyType="search"
             accessibilityLabel="搜索帖子"
-            style={{ flex: 1, height: 26, fontSize: 13, borderWidth: 0, backgroundColor: "transparent" }}
+            style={{
+              flex: 1, height: 26, fontSize: 13, borderWidth: 0, backgroundColor: "transparent",
+              // The native field defaults to a dark text and placeholder colour on Android; on a
+              // dark `palette().surface` that made everything typed into the search box invisible.
+              color: palette().text,
+              placeholderColor: palette().muted,
+              caretColor: palette().link,
+            }}
           />
           <Glyph label="✕" title="关闭搜索" onPress={props.onClose} size={13} />
         </View>

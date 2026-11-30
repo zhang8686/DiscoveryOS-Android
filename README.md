@@ -7,7 +7,7 @@
 
 > 本项目为**非官方**客户端，与 4d4y.com、Comsenz / Discuz! 无关联，也未获得其认可或赞助。论坛内容与账号数据归论坛及其用户所有，使用请遵守论坛规则。
 >
-> **最新版本 v1.2.2-4**（2026-11-26）：应用内检查更新 + 清除缓存 + 搜索翻页。菜单新增「检查更新」，有新版本时版本号旁亮红点，弹窗可选「是」（打开下载页覆盖安装）或「忽略」；设置里新增「清除缓存」并显示缓存体积；搜索结果可以一页页翻到底。视频附件改由浏览器播放、音频下载后分享；同一张图的多个地址合并，查看原图后左右滑动不再要滑两次；回复卡首帧按实际宽度排版，正文不再向右溢出；正文图片预热只做新到的一页，加载更快。详见 [更新记录](CHANGELOG.md)；安装包见 [Releases](https://github.com/zhang8686/DiscoveryOS-Android/releases)。
+> **最新版本 v1.3.0**（2026-11-30）：双站正式版，4D4Y 与 Chiphell 在同一 App 内切换，账号与 Cookie 各自独立；Chiphell 支持 App 内网页登录，资料卡、收藏、提醒、短消息、搜索与长帖翻页全部按站点走；板块栏列出两站全部板块并可勾选显示，4D4Y 各板块分页修复；正文任意位置逐字复制保留。包名 `com.Android.DiscoveryOSX`，与 v1.2.2-4 同一发布证书，可覆盖安装。详见 [更新记录](CHANGELOG.md) 与 [v1.3.0 更新说明](docs/更新说明-v1.3.0.md)；安装包见 [Releases](https://github.com/zhang8686/DiscoveryOS-Android/releases)。
 
 ---
 
@@ -82,7 +82,7 @@
 
 | 项目 | 数值 |
 | --- | --- |
-| 当前版本 | 1.2.2-4（versionCode 92） |
+| 当前版本 | 1.3.0（versionCode 160） |
 | APK 体积 | 约 19.6 MB（19,588,826 B，单 arm64-v8a，手机与平板共用） |
 | 应用自身逻辑包 | 约 510 KB（`assets/nsh/bundle.nshc`，含二维码解码器） |
 | 应用图标 | 约 13 KB |
@@ -99,7 +99,7 @@
 
 ## 安装
 
-1. 从 [Releases](https://github.com/zhang8686/DiscoveryOS-Android/releases) 下载最新版 `DiscoveryOSX-V1.2.2-4-release.apk`。**手机和平板下载同一个文件**。
+1. 从 [Releases](https://github.com/zhang8686/DiscoveryOS-Android/releases) 下载最新版 `DiscoveryOSX-V1.3.0-release.apk`。**手机和平板下载同一个文件**。
 2. 在设备上打开该文件；首次安装时系统可能要求为安装来源开启「允许安装未知应用」，授权一次即可。
 3. 系统需为 Android 8.0 及以上，CPU 为 arm64-v8a；32 位设备不在支持范围。
 4. 论坛内容需要登录后查看，请在应用内登录 4d4y 账号。

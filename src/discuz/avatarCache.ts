@@ -1,13 +1,16 @@
 import { Storage } from "nsh";
 import { loadUser } from "./forum";
-import { absoluteUrl, HOST_BASE } from "./parse";
+import { absoluteUrl } from "./parse";
 import { avatarUrlForUid } from "./avatarUrl";
+import { currentSite, SITES, type Site } from "./site";
 
 const TTL_MS = 24 * 60 * 60 * 1000;
 
 type Entry = { avatar: string; at: number };
 
-const userKey = (name: string) => `avatar:${name}`;
+// 4d4y keeps its historic key so existing caches keep working; CHH gets its own bucket
+// (the two boards can have the same member name with completely different faces).
+const userKey = (name: string, site: Site) => site === "4d4y" ? `avatar:${name}` : `avatar:${site}:${name}`;
 
 // The lookups under way, by key: callers that ask for the same name share one.
 const inFlight = new Map<string, Promise<unknown>>();
@@ -27,22 +30,24 @@ function shared<T>(key: string, load: () => Promise<T>): Promise<T> {
 }
 
 /** The avatar's absolute address of `name`, `undefined` when the user has none. */
-export function userAvatar(name: string): Promise<string | undefined> {
-  if (resolved.has(name)) return Promise.resolve(resolved.get(name));
+export function userAvatar(name: string, site: Site = currentSite()): Promise<string | undefined> {
+  const key = site === "4d4y" ? name : `${site}:${name}`;
+  if (resolved.has(key)) return Promise.resolve(resolved.get(key));
+  const base = SITES[site].base;
   // Share one lookup, then remember the answer in memory: a long list used to re-read
   // Storage for the same name at every scroll/page merge, even though nothing changed.
-  const lookup = shared(`user:${name}`, async () => {
-    const cached = await readEntry<Entry>(userKey(name));
-    if (cached && fresh(cached, TTL_MS)) return cached.avatar ? absoluteUrl(cached.avatar, HOST_BASE) : undefined;
-    const user = await loadUser(name);
+  const lookup = shared(`user:${key}`, async () => {
+    const cached = await readEntry<Entry>(userKey(name, site));
+    if (cached && fresh(cached, TTL_MS)) return cached.avatar ? absoluteUrl(cached.avatar, base) : undefined;
+    const user = await loadUser(name, site);
     // The profile's avatar element can be missing while its uid is there; the uid alone builds
     // the same picture URL, so a row does not fall back to a grey square in that case.
-    const avatar = user?.avatar || avatarUrlForUid(user?.id) || "";
-    await Storage.setItem(userKey(name), JSON.stringify({ avatar, at: Date.now() } satisfies Entry)).catch(() => undefined);
-    return avatar ? absoluteUrl(avatar, HOST_BASE) : undefined;
+    const avatar = user?.avatar || avatarUrlForUid(user?.id, site) || "";
+    await Storage.setItem(userKey(name, site), JSON.stringify({ avatar, at: Date.now() } satisfies Entry)).catch(() => undefined);
+    return avatar ? absoluteUrl(avatar, base) : undefined;
   });
   return lookup.then((url) => {
-    resolved.set(name, url);
+    resolved.set(key, url);
     return url;
   });
 }

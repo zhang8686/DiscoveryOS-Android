@@ -1,6 +1,7 @@
 import { Input } from "nsh/base";
 import { signal, Text, View, windowSize } from "nsh";
 import { sendPm } from "../discuz/forum";
+import type { Site } from "../discuz/site";
 import { notify } from "./toast";
 import { palette } from "./appearance";
 
@@ -15,7 +16,7 @@ const FIELD_PLACEHOLDER = () => palette().muted;
 const CANCEL_TEXT = () => palette().text;
 const SEND_BG = () => palette().link;
 
-export function PmComposer(props: { uid: string; name: string; onClose: () => void }) {
+export function PmComposer(props: { uid: string; name: string; site: Site; onClose: () => void }) {
   const text = signal("");
   const busy = signal(false);
 
@@ -24,7 +25,9 @@ export function PmComposer(props: { uid: string; name: string; onClose: () => vo
     if (!body || busy()) return;
     busy.set(true);
     try {
-      await sendPm(props.uid, "", body);
+      // The message goes through the forum the member belongs to: 4d4y's `pm.php`, Chiphell's
+      // own `spacecp&ac=pm` form.
+      await sendPm(props.uid, "", body, props.site);
       notify("pm", `短消息已发给 ${props.name}。`);
       props.onClose();
     } catch (e) {

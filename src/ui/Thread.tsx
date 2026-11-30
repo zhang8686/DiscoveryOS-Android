@@ -1,7 +1,7 @@
 import { Clipboard, cleanup, colorScheme, createAnimatedValue, createMotion, effect, keymap, List, signal, Storage, Text, View, windowSize, type ListRef, type JSX } from "nsh";
 import { settleBack, settleExit, slideIn } from "./pageSlide";
 import { Dialog, TextView } from "nsh/base";
-import { currentUser, deletePost, editPost, HOST, loadEditForm, postReply, ReplyRefused, uploadAttachment, uploadEditAttachment, type EditForm } from "../discuz/client";
+import { currentUser, deletePost, editPost, loadEditForm, postReply, ReplyRefused, uploadAttachment, uploadEditAttachment, type EditForm } from "../discuz/client";
 import { bookmarkPost, clearThreadReplyPages, loadFloorPage, loadReplyPage, removeBookmark } from "../discuz/forum";
 import { absolutize, absoluteUrl, attachmentLinks, fixDiscuzMarkup, fixImages, floorFromLink, htmlToText, isAttachmentUrl, linkifyBareUrls, mergePage, showAttachedPictures, threadIdFromLink, trimLeadingBlanks, type Post, type Reply } from "../discuz/parse";
 import { attachmentIsPicture } from "../discuz/attachments";
@@ -36,6 +36,7 @@ import { canSendReply } from "./replyGate";
 import { clampDockY, loadDockY, saveDockY } from "./threadDock";
 
 import { isFavorite, markFavorite } from "./favorites";
+import { fidOfChannel, setCurrentSite, siteBase, siteOfThread, tidOfThread } from "../discuz/site";
 
 const draftKey = (tid: string) => `draft:${tid}`;
 // The floor a reply is aimed at is kept apart from the draft: the draft stays just the reader's
@@ -160,6 +161,17 @@ export function Thread(props: {
   // The title and forum: the post's own, or those the first page names for a thread opened from a link.
   const title = signal(props.post.title);
   const fid = signal(props.fid);
+  // The thread's own forum: the cookie jar, host and charset of every request below follow it.
+  setCurrentSite(siteOfThread(props.post.id));
+  /** The board's bare fid, as the forum's own forms expect it. */
+  const board = () => fidOfChannel(fid());
+  const thread = () => tidOfThread(props.post.id);
+  /** The thread's address on its own forum, for the browser and for the signature links. */
+  const base = () => siteBase(siteOfThread(props.post.id));
+  const viewthreadUrl = () =>
+    siteOfThread(props.post.id) === "chiphell"
+      ? `${base()}thread-${thread()}-1-1.html`
+      : `${base()}viewthread.php?tid=${thread()}`;
   const replies = signal<Reply[]>([]);
   const page = signal(1);
   const more = signal(true);
@@ -179,7 +191,7 @@ export function Thread(props: {
   // Whether the thread is in the favorites: the shared list, which the thread lists star from.
   const saved = () => isFavorite(props.post.id);
   // The thread's page on the forum, for the browser.
-  const threadUrl = () => `${HOST}viewthread.php?tid=${props.post.id}`;
+  const threadUrl = () => viewthreadUrl();
 
   // The header bar's height in landscape, where it floats over the body. NSH animates only
   // `opacity` and `transform` natively (not `height`/`maxHeight`), so the bar cannot shrink its
@@ -269,7 +281,7 @@ export function Thread(props: {
     // nsh 0.6 renders it as a newline and its selection hit-test walks wrapped lines, so handles
     // can now be dragged across the whole post to copy any run of characters.
     return cachedBodyHtml(`${r.id}@${px}`, () =>
-      absolutize(trimLeadingBlanks(linkifyBareUrls(fixDiscuzMarkup(fixImages(r.body, px)))), HOST));
+      absolutize(trimLeadingBlanks(linkifyBareUrls(fixDiscuzMarkup(fixImages(r.body, px, siteOfThread(props.post.id))))), base()));
   }
 
   // The pictures a post shows, read from the same transformed HTML the text view draws, so what
@@ -331,7 +343,7 @@ export function Thread(props: {
       openPostImage(r, url, url);
       return;
     }
-    const file = attachmentLinks(r.body).find((a) => absoluteUrl(a.url, HOST) === url);
+    const file = attachmentLinks(r.body).find((a) => absoluteUrl(a.url, base()) === url);
     const name = file?.name ?? "附件";
     // An attachment is `attachment.php?aid=…`: nothing in the address says what it holds, but the
     // link's text does (the forum prints the filename). A video goes to the browser — the app
@@ -393,7 +405,9 @@ export function Thread(props: {
     // lays itself out. The page carries the face's address; a row without one builds it by uid.
     const faces: string[] = [];
     for (const r of list) {
-      const face = r.author.avatar ? absoluteUrl(r.author.avatar, HOST) : avatarUrlForUid(r.author.id);
+      const face = r.author.avatar
+        ? absoluteUrl(r.author.avatar, base())
+        : avatarUrlForUid(r.author.id, siteOfThread(props.post.id));
       if (face) faces.push(face);
       if (faces.length >= 12) break;
     }
@@ -561,11 +575,11 @@ export function Thread(props: {
     // The header is added after `draftToPost` so its BBCode is never read as a `>`-line; the hidden
     // notice fields go with it, as on the web's reply form. No target: the body is as before.
     const target = replyTarget();
-    const text = draftToPost(replyText(), HOST);
-    const body = [target ? replyToHeader(target, HOST) + text : text, ...attachments().map(attachmentTag)].join("\n");
+    const text = draftToPost(replyText(), base());
+    const body = [target ? replyToHeader(target, base()) + text : text, ...attachments().map(attachmentTag)].join("\n");
     sending.set(true);
     try {
-      await postReply(fid(), props.post.id, body, target ? replyToNotice(target, HOST) : undefined);
+      await postReply(board(), thread(), body, target ? replyToNotice(target, base()) : undefined, siteOfThread(props.post.id));
       notify("reply", "回复已发布。");
       attachments.set([]);
       quoted.set("");
@@ -593,7 +607,7 @@ export function Thread(props: {
     (file, kind) => {
       // While a reply is edited, its pictures go through the edit form's own upload box.
       const current = editing();
-      return current ? uploadEditAttachment(current.form, file, kind) : uploadAttachment(fid(), props.post.id, file, kind);
+      return current ? uploadEditAttachment(current.form, file, kind) : uploadAttachment(board(), thread(), file, kind);
     },
     (name) => `无法上传 ${name}，请重试。`,
     "无法添加这个文件，请点「附件」重新选择。",
@@ -618,7 +632,7 @@ export function Thread(props: {
     void setDraft(draft());
     const target: ReplyTarget = {
       pid: r.id,
-      ptid: props.post.id,
+      ptid: thread(),
       seq: r.seq,
       uid: r.author.id,
       name: r.author.name,
@@ -685,7 +699,7 @@ export function Thread(props: {
   async function startEdit(r: Reply) {
     if (sending() || uploading() || editing()) return;
     try {
-      const form = await loadEditForm(fid(), props.post.id, r.id, 1);
+      const form = await loadEditForm(board(), thread(), r.id, 1);
       replyPictures = attachments();
       attachments.set([]);
       // The box shows the quotes as `>` lines; saving turns them back into the forum's quotes.
@@ -712,8 +726,8 @@ export function Thread(props: {
     if (!target || sending() || uploading()) return;
     sending.set(true);
     try {
-      const form = await loadEditForm(fid(), props.post.id, target.pid, 1);
-      await deletePost(fid(), props.post.id, target.pid, 1, form);
+      const form = await loadEditForm(board(), thread(), target.pid, 1);
+      await deletePost(board(), thread(), target.pid, 1, form);
       notify("delete", "回复已删除。");
     } catch (e) {
       notify("delete-error", e instanceof ReplyRefused ? e.message : "删除回复失败，请重试。");
@@ -737,7 +751,7 @@ export function Thread(props: {
     const current = editing();
     if (!current || !canSendReply(current.text) || sending() || uploading()) return;
     // The pictures go with the text as tags, as a reply's do.
-    const body = [draftToPost(current.text, HOST), ...attachments().map(attachmentTag)].join("\n");
+    const body = [draftToPost(current.text, base()), ...attachments().map(attachmentTag)].join("\n");
     sending.set(true);
     try {
       await editPost(fid(), props.post.id, current.pid, 1, current.form, body);
@@ -951,7 +965,9 @@ export function Thread(props: {
       >
         {(item) => (
           <ReplyCard
-            avatar={item().author.avatar ? absoluteUrl(item().author.avatar!, HOST) : undefined}
+            avatar={item().author.avatar
+              ? absoluteUrl(item().author.avatar!, base())
+              : avatarUrlForUid(item().author.id, siteOfThread(props.post.id))}
             name={item().author.name}
             isOp={opId() !== undefined && item().author.id === opId()}
             onAvatarPress={
@@ -1116,6 +1132,9 @@ export function Thread(props: {
           uid={profileTarget()!.uid}
           name={profileTarget()!.name}
           avatar={profileTarget()!.avatar}
+          // The floor's own forum: a member card must read that site's profile even when the
+          // shell's current site was left on the other board by a background load.
+          site={siteOfThread(props.post.id)}
           onMessage={() => {
             const t = profileTarget();
             profileTarget.set(null);
@@ -1131,6 +1150,7 @@ export function Thread(props: {
         <PmComposer
           uid={pmTarget()!.id}
           name={pmTarget()!.name}
+          site={siteOfThread(props.post.id)}
           onClose={() => { pmWriting.set(false); pmTarget.set(null); }}
         />
       ) : null}

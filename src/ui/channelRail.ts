@@ -1,4 +1,4 @@
-import { Storage, signal } from "nsh";
+import { Storage, signal, windowSize } from "nsh";
 
 const KEY = "visual:channels-collapsed";
 
@@ -7,10 +7,14 @@ export const RAIL_BELOW = 900;
 export const FULL_WIDTH = 168;
 export const RAIL_WIDTH = 56;
 
-const collapsed = signal(false);
+// A phone opens with the column folded: the rail of icons plus the empty-state mark is the
+// home screen. A saved choice overrides it once it arrives; a wide window starts open.
+const collapsed = signal(windowSize().width < RAIL_BELOW);
 
 Storage.getItem(KEY)
-  .then((saved) => collapsed.set(saved === "1"))
+  .then((saved) => {
+    if (saved !== null) collapsed.set(saved === "1");
+  })
   .catch(() => undefined);
 
 /** Whether the user has folded the channel column (tracked). */

@@ -1,8 +1,8 @@
 {
   "name": "DiscoveryOSX",
   "id": "com.Android.DiscoveryOSX",
-  "version": "1.2.2-4",
-  "build": 92,
+  "version": "1.3.0",
+  "build": 160,
   "icon": "icon.png",
   "android": {
     "targetSdk": 35
@@ -35,13 +35,27 @@
         "*.xiaohongshu.com",
         "*.xhscdn.com",
         "github.com",
-        "*.githubusercontent.com"
+        "*.githubusercontent.com",
+        "www.chiphell.com",
+        "chiphell.com",
+        "*.chiphell.com",
+        "turing.captcha.qcloud.com",
+        "*.captcha.qcloud.com",
+        "*.qcloud.com"
       ]
     },
     "webview": {
       "hosts": [
+        "www.chiphell.com",
+        "*.chiphell.com",
         "www.4d4y.com",
-        "*.4d4y.com"
+        "*.4d4y.com",
+        "turing.captcha.qcloud.com",
+        "*.captcha.qcloud.com",
+        "*.captcha.qq.com",
+        "ssl.captcha.qq.com",
+        "captcha.gtimg.com",
+        "*.gtimg.com"
       ]
     },
     "openUrl": {
@@ -61,12 +75,16 @@
       "read": [
         "${dataDir}",
         "/data/user/0/com.Android.DiscoveryOSX/cache/nsh",
-        "/data/data/com.Android.DiscoveryOSX/cache/nsh"
+        "/data/data/com.Android.DiscoveryOSX/cache/nsh",
+        "/data/user/0/com.discuz.discoveryosx/cache/nsh",
+        "/data/data/com.discuz.discoveryosx/cache/nsh"
       ],
       "write": [
         "${dataDir}",
         "/data/user/0/com.Android.DiscoveryOSX/cache/nsh",
-        "/data/data/com.Android.DiscoveryOSX/cache/nsh"
+        "/data/data/com.Android.DiscoveryOSX/cache/nsh",
+        "/data/user/0/com.discuz.discoveryosx/cache/nsh",
+        "/data/data/com.discuz.discoveryosx/cache/nsh"
       ]
     },
     "picker": true

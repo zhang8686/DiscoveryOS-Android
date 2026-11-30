@@ -1,9 +1,9 @@
 import { createAnimatedValue, createMotion, effect, List, signal, Storage, Text, untracked, View, windowSize } from "nsh";
 import { settleBack, settleExit, slideIn } from "./pageSlide";
 import { TextView } from "nsh/base";
-import { loadPmConversation, sendPm } from "../discuz/forum";
-import { absolutize, absoluteUrl, fixImages, linkifyBareUrls, threadIdFromLink, trimLeadingBlanks, type PmMessage, type Post } from "../discuz/parse";
-import { HOST } from "../discuz/client";
+import { groupMessageId, loadPmConversation, sendPm } from "../discuz/forum";
+import { absoluteAvatar, absolutize, fixImages, linkifyBareUrls, threadIdFromLink, trimLeadingBlanks, type PmMessage, type Post } from "../discuz/parse";
+import { siteBase, type Site } from "../discuz/site";
 import { palette } from "./appearance";
 import { notify } from "./toast";
 import { openLink } from "./links";
@@ -18,6 +18,8 @@ const draftKey = (uid: string) => `pm-draft:${uid}`;
 // `onSwipeBack` returns to the list on a right swipe, as a thread does.
 export function Conversation(props: {
   peer: () => Post;
+  /** The forum the conversation belongs to: its message page, its base for relative links. */
+  site: Site;
   onOpenThread?: (tid: string) => void;
   onSwipeBack?: () => void;
   /** Portrait: opens the boards and message list, which stay out of the body's way there. */
@@ -26,6 +28,9 @@ export function Conversation(props: {
   const messages = signal<PmMessage[] | null>(null);
   const draft = signal("");
   const sending = signal(false);
+  // Chiphell files group messages (`gpm:N`) in the same list, but a group has no single person to
+  // write back to: those open read-only.
+  const group = () => groupMessageId(props.peer().id) !== undefined;
   // Each load gets a number; a reply to an earlier load is dropped when a newer one started.
   let latest = 0;
 
@@ -60,7 +65,7 @@ export function Conversation(props: {
   function load(uid: string) {
     const token = ++latest;
     messages.set(null);
-    loadPmConversation(uid)
+    loadPmConversation(uid, props.site)
       .then((list) => {
         if (token === latest) messages.set(list);
       })
@@ -87,7 +92,7 @@ export function Conversation(props: {
     const lastDay = list.length > 0 ? list[list.length - 1].at.split(" ")[0] : "";
     sending.set(true);
     try {
-      const fresh = await sendPm(uid, lastDay, draft());
+      const fresh = await sendPm(uid, lastDay, draft(), props.site);
       if (uid === props.peer().id) messages.set(fresh);
       await setDraft("");
     } catch (e) {
@@ -127,7 +132,9 @@ export function Conversation(props: {
             <LineIcon name="grip" size={17} />
           </View>
         ) : null}
-        <Text style={{ fontSize: 22, fontWeight: 600, color: palette().text }}>{`和 ${props.peer().title} 的对话`}</Text>
+        <Text style={{ fontSize: 22, fontWeight: 600, color: palette().text }}>
+          {group() ? props.peer().title : `和 ${props.peer().title} 的对话`}
+        </Text>
       </View>
       {messages() === null ? (
         <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
@@ -146,12 +153,12 @@ export function Conversation(props: {
         >
           {(item) => (
             <ReplyCard
-              avatar={item().avatar ? absoluteUrl(item().avatar!, HOST) : undefined}
+              avatar={item().avatar ? absoluteAvatar(item().avatar!, siteBase(props.site)) : undefined}
               name={item().author}
               meta={item().at}
               body={
                 <TextView
-                  html={absolutize(linkifyBareUrls(trimLeadingBlanks(fixImages(item().body))), HOST)}
+                  html={absolutize(linkifyBareUrls(trimLeadingBlanks(fixImages(item().body, 0, props.site))), siteBase(props.site))}
                   onLinkPress={(e) => {
                     const tid = threadIdFromLink(e.url);
                     if (tid && props.onOpenThread) props.onOpenThread(tid);
@@ -163,7 +170,10 @@ export function Conversation(props: {
           )}
         </List>
       ) : null}
-      <ReplyBox draft={() => draft()} onDraft={(text) => setDraft(text)} sending={() => sending()} onSend={send} />
+      {/* A group message has no single correspondent to write back to, so it is read-only. */}
+      {group() ? null : (
+        <ReplyBox draft={() => draft()} onDraft={(text) => setDraft(text)} sending={() => sending()} onSend={send} />
+      )}
     </View>
   );
 }

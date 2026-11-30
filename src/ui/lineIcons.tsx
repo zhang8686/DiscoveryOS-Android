@@ -6,7 +6,8 @@ export type IconName =
   | "sort" | "check"
   | "tag" | "telescope" | "pencil" | "geek" | "phone" | "apple" | "robot"
   | "palm" | "windows" | "headphones" | "thought" | "bowl" | "lipstick"
-  | "chat" | "list" | "grip" | "image" | "paperclip" | "chevronUp" | "chevronDown" | "thumb";
+  | "chat" | "list" | "grip" | "image" | "paperclip" | "chevronUp" | "chevronDown" | "thumb"
+  | "bubblePlus";
 
 type Ctx = {
   m: (x: number, y: number) => void;
@@ -235,6 +236,26 @@ const SHAPES: Record<IconName, Shape> = {
     c.q(0.9, 0.42, 0.88, 0.52); c.l(0.8, 0.86); c.l(0.18, 0.86);
     c.l(0.18, 0.46); c.stroke();
   },
+  // A sketchy speech bubble with a plus: the board-management button beside a forum heading.
+  // Rounded corners and the small tail at the lower left echo the hand-drawn reference; the plus
+  // says "add / manage boards". Stroked, not filled, so it reads at the small rail size.
+  bubblePlus: (c) => {
+    c.m(0.28, 0.17);
+    c.q(0.14, 0.17, 0.14, 0.32);
+    c.l(0.14, 0.62);
+    c.q(0.14, 0.76, 0.29, 0.76);
+    c.l(0.36, 0.76);
+    c.l(0.27, 0.9);
+    c.l(0.43, 0.76);
+    c.l(0.7, 0.76);
+    c.q(0.86, 0.76, 0.86, 0.61);
+    c.l(0.86, 0.32);
+    c.q(0.86, 0.17, 0.71, 0.17);
+    c.l(0.28, 0.17);
+    c.stroke();
+    c.m(0.32, 0.46); c.l(0.68, 0.46); c.stroke();
+    c.m(0.5, 0.28); c.l(0.5, 0.64); c.stroke();
+  },
 };
 
 SHAPES.doc = (c) => {
@@ -252,8 +273,11 @@ export function LineIcon(props: { name: IconName; size?: number; color?: string;
   return (
     <Canvas
       style={{ width: size, height: size }}
-      draw={(cx: any, box: any) => {
-        const s = box?.width || size;
+      draw={(cx: any) => {
+        // The canvas is sized in dp, and so are these coordinates: drawing with the runtime's
+        // `box.width` scaled the glyph by the device pixel ratio, so only its top-left corner
+        // fitted and every icon looked cut off (the 用户 button's face was the first to show it).
+        const s = size;
         const color = props.color ?? palette().muted;
         cx.strokeStyle = color;
         cx.fillStyle = color;

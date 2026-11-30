@@ -1,4 +1,5 @@
 import { request } from "./client";
+import { currentSite, type Site } from "./site";
 
 export interface NoticeCounts {
   /** 短消息未读：私人消息 + 公共消息. -1 when neither count was on the page. */
@@ -31,17 +32,39 @@ export function parseNoticeCounts(html: string): NoticeCounts | null {
   return { pm, notice };
 }
 
+/**
+ * Chiphell's skin does not print 4d4y's `私人消息(N)`/`系统消息(N)` text. Its header carries one
+ * `class="prompt_news_N"` counter (the "有未读消息" badge on the 消息 link), and each unread
+ * conversation is marked `class="…newpm…"`. The skin publishes no separate per-type numbers in
+ * the HTML, so both badges follow that single "something is unread" signal — together they stay
+ * in step with the forum rather than never lighting up. A page that carries no marker at all
+ * returns null so the caller keeps its previous value (no badge flashing to zero).
+ */
+export function parseChiphellNoticeCounts(html: string): NoticeCounts | null {
+  const marked = /class="prompt_news_(\d+)"/i.exec(html)?.[1];
+  let pending = marked ? Number(marked) : -1;
+  const unreadChats = (html.match(/class="[^"]*\bnewpm\b[^"]*"/gi) ?? []).length;
+  if (unreadChats > 0) pending = Math.max(pending, unreadChats);
+  if (pending < 0) return null;
+  return { pm: pending, notice: pending };
+}
+
 /** Reads the counts, trying the index first (it carries all five) and falling
  * back to notice.php (提醒) and pm.php (短消息) so one blocked page cannot hide
  * the other badge. Returns null on total failure so the caller keeps what it had
  * (no badge flashes to 0). */
-export async function loadNoticeCounts(): Promise<NoticeCounts | null> {
+export async function loadNoticeCounts(site: Site = currentSite()): Promise<NoticeCounts | null> {
   let pm = -1;
   let notice = -1;
-  for (const path of ["", "notice.php", "pm.php?filter=privatepm"]) {
+  // Chiphell has no `notice.php`/`pm.php`: the same counts sit on its member pages.
+  const paths = site === "chiphell"
+    ? ["home.php?mod=space&do=notice", "home.php?mod=space&do=pm", "home.php?mod=space"]
+    : ["", "notice.php", "pm.php?filter=privatepm"];
+  const parse = site === "chiphell" ? parseChiphellNoticeCounts : parseNoticeCounts;
+  for (const path of paths) {
     if (pm >= 0 && notice >= 0) break;
     try {
-      const counts = parseNoticeCounts(await request("GET", path));
+      const counts = parse(await request("GET", path, { site }));
       if (!counts) continue;
       if (pm < 0 && counts.pm >= 0) pm = counts.pm;
       if (notice < 0 && counts.notice >= 0) notice = counts.notice;
@@ -54,13 +77,13 @@ export async function loadNoticeCounts(): Promise<NoticeCounts | null> {
 
 /** Marks every notice read, so the badge clears for good (the web page clears with it). The link
  *  is read from the notice page: Discuz skins name the action differently. */
-export async function markNoticesRead(): Promise<void> {
+export async function markNoticesRead(site: Site = currentSite()): Promise<void> {
   try {
-    const page = await request("GET", "notice.php");
+    const page = await request("GET", site === "chiphell" ? "home.php?mod=space&do=notice" : "notice.php", { site });
     const found = page.match(/href="([^"]*markread[^"]*)"/i);
     if (!found) return;
     const link = found[1].replace(/&amp;/g, "&").replace(/^https?:\/\/[^/]+/, "").replace(/^\//, "");
-    await request("GET", link);
+    await request("GET", link, { site });
   } catch {
   }
 }

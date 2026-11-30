@@ -1,5 +1,6 @@
 import { Overlay, signal, Text, View, type ViewRef } from "nsh";
 import { Updater } from "../nativeStub";
+import { BUILD_INFO } from "../buildInfo";
 import { palette } from "./appearance";
 
 /** Whether the About dialog is shown. Set from the menu; read by the app root. */
@@ -18,13 +19,14 @@ function aboutLines(): string[] {
   try {
     info = JSON.parse(Updater.aboutInfo()) as Record<string, unknown>;
   } catch {
-    return ["暂无详细信息。"];
+    info = {};
   }
+  // The shipped runtime answers `{}` here, so the stamped build is what the reader sees.
   const source = info.runningSource === "package" ? "热更新包" : "embedded";
   const lines = [
-    `Version ${String(info.runningVersion ?? "?")}`,
-    `Running build ${hexBuild(info.runningBuild)} (${source})`,
-    `Embedded: ${String(info.embeddedVersion ?? "?")} · build ${hexBuild(info.embeddedBuild)}`,
+    `Version ${String(info.runningVersion ?? BUILD_INFO.version)}`,
+    `Running build ${info.runningBuild === undefined ? BUILD_INFO.build : hexBuild(info.runningBuild)} (${source})`,
+    `Embedded: ${String(info.embeddedVersion ?? BUILD_INFO.version)} · build ${info.embeddedBuild === undefined ? BUILD_INFO.build : hexBuild(info.embeddedBuild)}`,
   ];
   const pkg = info.package as Record<string, unknown> | null | undefined;
   if (pkg && typeof pkg === "object") {

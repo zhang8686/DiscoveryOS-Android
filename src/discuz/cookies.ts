@@ -1,31 +1,42 @@
 import process from "process";
 import { loadVault, saveVault, vaultReady } from "./vault";
+import { currentSite, type Site } from "./site";
 
 /** Debug only: the environment variable whose cookies are imported at first use. */
 export const COOKIE_ENV = "DISCUZ_COOKIES";
 
-const jar = new Map<string, string>();
+/** One cookie jar per site: the two forums' accounts must never share a session. */
+const jars: Record<Site, Map<string, string>> = {
+  "4d4y": new Map(),
+  chiphell: new Map(),
+};
 let loaded = false;
 let envApplied = false;
 
-/** Re-reads the cookie jar from the (ready) vault. Safe to call after `initVault()`. */
+/** Re-reads the cookie jars from the (ready) vault. Safe after `initVault()`. */
 export function reloadCookies(): void {
-  jar.clear();
-  for (const [k, v] of Object.entries(loadVault().cookies)) jar.set(k, v);
+  jars["4d4y"].clear();
+  jars.chiphell.clear();
+  const saved = loadVault();
+  for (const [k, v] of Object.entries(saved.cookies ?? {})) jars["4d4y"].set(k, v);
+  for (const [site, bag] of Object.entries(saved.cookiesBySite ?? {})) {
+    if (site !== "chiphell" && site !== "4d4y") continue;
+    for (const [k, v] of Object.entries(bag ?? {})) jars[site].set(k, v);
+  }
   loaded = true;
   if (!envApplied) {
     envApplied = true;
     const env = process.env[COOKIE_ENV];
     if (env) {
       const imported = parseCookieText(env);
-      for (const [k, v] of imported) jar.set(k, v);
+      for (const [k, v] of imported) jars["4d4y"].set(k, v);
       if (imported.size > 0) save();
     }
   }
 }
 
-/** Loads the saved cookies once the vault is ready. Before that, the jar stays
- * empty AND stays unlocked, so the first request can never permanently drop a
+/** Loads the saved cookies once the vault is ready. Before that, the jars stay
+ * empty AND stay unlocked, so the first request can never permanently drop a
  * session that is still being read from disk. */
 function ensureLoaded(): void {
   if (loaded) return;
@@ -34,9 +45,8 @@ function ensureLoaded(): void {
 }
 
 /**
- * Parses cookies from text: either a JSON object (`{"name":"value"}`, as
- * `exportCookies` writes) or a `Cookie` header (`a=1; b=2`). Unusable entries
- * are skipped.
+ * Parses cookies from text: either a JSON object (`{"name":"value"}`) or a
+ * `Cookie` header (`a=1; b=2`). Unusable entries are skipped.
  */
 export function parseCookieText(text: string): Map<string, string> {
   const out = new Map<string, string>();
@@ -58,16 +68,17 @@ export function parseCookieText(text: string): Map<string, string> {
   return out;
 }
 
-/** Debug: the saved cookies as a JSON object text. It holds the session secrets, so do not log it. */
-export function exportCookies(): string {
+/** Debug: the saved cookies of a site as JSON. It holds session secrets, so do not log it. */
+export function exportCookies(site: Site = currentSite()): string {
   ensureLoaded();
-  return JSON.stringify(Object.fromEntries(jar), null, 2);
+  return JSON.stringify(Object.fromEntries(jars[site]), null, 2);
 }
 
-/** Debug: replaces the saved cookies with the given text (JSON or `Cookie` header). Returns how many were imported. */
-export function importCookies(text: string): number {
+/** Debug: replaces a site's cookies with the given text (JSON or `Cookie` header). */
+export function importCookies(text: string, site: Site = currentSite()): number {
   const imported = parseCookieText(text);
   if (imported.size === 0) return 0;
+  const jar = jars[site];
   jar.clear();
   for (const [k, v] of imported) jar.set(k, v);
   loaded = true;
@@ -75,16 +86,15 @@ export function importCookies(text: string): number {
   return imported.size;
 }
 
-/** The `Cookie` header for the stored cookies, or `undefined` when there are none. */
-export function cookieHeader(): string | undefined {
+/** The `Cookie` header for a site's stored cookies, or `undefined` when there are none. */
+export function cookieHeader(site: Site = currentSite()): string | undefined {
   ensureLoaded();
+  const jar = jars[site];
   if (jar.size === 0) return undefined;
   return [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
 }
 
-/** Applies `Set-Cookie` lines to a jar: stores name=value pairs, and drops a
- * cookie the server expires (an empty value or a past date). Returns whether
- * the jar changed. */
+/** Applies `Set-Cookie` lines to a jar. Returns whether the jar changed. */
 export function applySetCookie(target: Map<string, string>, setCookies: string[]): boolean {
   let changed = false;
   for (const line of setCookies) {
@@ -104,27 +114,36 @@ export function applySetCookie(target: Map<string, string>, setCookies: string[]
   return changed;
 }
 
-/** Takes the `Set-Cookie` values of a response into the saved jar. While the
- * vault is still loading, guest cookies must not overwrite the stored session. */
-export function absorbSetCookie(setCookies: string[]): void {
+/** Takes a response's `Set-Cookie` values into the jar of `site`. */
+export function absorbSetCookie(setCookies: string[], site: Site = currentSite()): void {
   if (!vaultReady()) return;
   ensureLoaded();
-  if (applySetCookie(jar, setCookies)) save();
+  if (applySetCookie(jars[site], setCookies)) save();
 }
 
 function save(): void {
-  void saveVault({ ...loadVault(), cookies: Object.fromEntries(jar) });
+  const vault = loadVault();
+  void saveVault({
+    ...vault,
+    cookies: Object.fromEntries(jars["4d4y"]),
+    cookiesBySite: { "4d4y": Object.fromEntries(jars["4d4y"]), chiphell: Object.fromEntries(jars.chiphell) },
+  });
 }
 
-/** Forgets all cookies, in memory and on disk. */
-export function clearCookies(): void {
-  jar.clear();
+/** Forgets the cookies of one site (all sites when none is named). */
+export function clearCookies(site?: Site): void {
+  if (site) {
+    jars[site].clear();
+  } else {
+    jars["4d4y"].clear();
+    jars.chiphell.clear();
+  }
   loaded = true;
-  void saveVault({ ...loadVault(), cookies: {} });
+  save();
 }
 
-/** Whether a session cookie was saved (a restore may skip the password). */
-export function hasSavedCookies(): boolean {
+/** Whether a session cookie was saved for this site. */
+export function hasSavedCookies(site: Site = currentSite()): boolean {
   ensureLoaded();
-  return jar.size > 0;
+  return jars[site].size > 0;
 }

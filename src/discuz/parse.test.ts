@@ -528,3 +528,17 @@ test("draws a bare attachment link that is a picture", () => {
   expect(showAttachedPictures(html, () => true)).toBe(`看图：${picture}`);
   expect(showAttachedPictures(html, () => false)).toBe(html);
 });
+
+test("Chiphell's singular `smiley/` faces are emoticons, drawn one line tall", () => {
+  // Chiphell files its faces under `static/image/smiley/…` (not `smilies/`) and ships them large:
+  // the plural-only test let them through as pictures, so a reply showed a 200-point face.
+  expect(fixImages('<img src="static/image/smiley/chh/242.gif" border="0" alt="">', 0, "chiphell")).toBe(
+    '<img src="static/image/smiley/chh/242.gif" width="26" border="0" alt="">',
+  );
+  // A size written by the page cannot widen it back.
+  expect(fixImages('<img src="static/image/smiley/chh/242.gif" width="200" height="200">', 0, "chiphell")).toBe(
+    '<img src="static/image/smiley/chh/242.gif" width="26">',
+  );
+  // 4d4y's path and its own sizes stay exactly as they were.
+  expect(fixImages('<img src="images/smilies/x.gif" width="20">', 0, "4d4y")).toBe('<img src="images/smilies/x.gif" width="20">');
+});
