@@ -1,10 +1,10 @@
 {
   "id": "com.Android.DiscoveryOSX",
-  "version": "1.3.2",
-  "notes": "1. 修复 Chiphell 部分帖子正文图片不显示。\n2. 修复 Chiphell 手机版页面帖子读不出楼层。\n3. 图片查看器不再出现同一张图占两页。\n4. 正文任意位置逐字选中复制保留。\n",
+  "version": "1.3.3",
+  "notes": "1. 修复 Chiphell 帖子正文图片不显示（改为从可正常加载的图片地址取图）。\n2. 正文任意位置逐字选中复制保留。\n",
   "platforms": {
     "android": {
-      "url": "https://github.com/zhang8686/DiscoveryOS-Android/releases/download/v1.3.2/DiscoveryOSX-V1.3.2-release.apk"
+      "url": "https://github.com/zhang8686/DiscoveryOS-Android/releases/download/v1.3.3/DiscoveryOSX-V1.3.3-release.apk"
     }
   }
 }

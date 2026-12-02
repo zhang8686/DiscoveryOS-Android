@@ -587,6 +587,10 @@ test("Chiphell notice counts never pick up a 4d4y-style number by mistake", () =
 // a picture loader carries no cookie, so the session copy answers with the sign-in page and the
 // picture came out blank (and the gallery stepped through every photo twice).
 const PLAIN = "https://static.chiphell.com/forum/202609/18/104904vsuxx773lwxztl2r.jpg";
+// The same file over the host the app can load: `static.chiphell.com` answers over an SSL.com
+// chain this build does not trust, so a picture there came out blank; `www.chiphell.com` serves
+// the identical bytes over the chain the app does trust.
+const REACHABLE = "https://www.chiphell.com/data/attachment/forum/202609/18/104904vsuxx773lwxztl2r.jpg";
 const SESSION =
   "forum.php?mod=image&aid=11907728&size=980x980&key=6c362e21238a9860&type=fixnone";
 
@@ -604,10 +608,10 @@ test("a Chiphell picture is drawn once, from the plain file, on either template"
   for (const body of [desktop, touch]) {
     const drawn = fixImages(body, 400, "chiphell");
     expect(drawn.match(/<img\b/gi)?.length).toBe(1);
-    expect(drawn).toContain(`src="${PLAIN}"`);
+    expect(drawn).toContain(`src="${REACHABLE}"`);
     // The wrapper opens the full picture this post belongs to — never the session copy, and never
     // another forum's host.
-    expect(drawn).toContain(`href="${PLAIN}"`);
+    expect(drawn).toContain(`href="${REACHABLE}"`);
     expect(drawn).not.toContain("mod=image");
   }
 });
@@ -620,9 +624,30 @@ test("a Chiphell picture whose visible copy is the session one is drawn from the
     `<img id="aimg_11907728" class="zoom" onclick="zoom(this, '${SESSION}')" src="${SESSION}" alt="_MG_2420.jpg" />`;
   const drawn = fixImages(body, 400, "chiphell");
   expect(drawn.match(/<img\b/gi)?.length).toBe(1);
-  expect(drawn).toContain(`src="${PLAIN}"`);
+  expect(drawn).toContain(`src="${REACHABLE}"`);
   // A signed copy names one size; asking for a wider one makes the forum refuse it.
   expect(drawn).not.toContain("size=1200x1200");
+});
+
+test("a Chiphell picture is drawn from the host the app can load", () => {
+  // `static.chiphell.com` answers over an SSL.com chain the build does not trust, so every photo
+  // posted as an attachment came out blank while the words showed. `www.chiphell.com` serves the
+  // same bytes (measured: 586268 over both hosts on a 2026 post) over the chain avatars use.
+  const drawn = fixImages(
+    `<img id="aimg_11982271" class=" zoom" src="${PLAIN}" alt="a.jpeg" data-action="zoom" />`,
+    0,
+    "chiphell",
+  );
+  expect(drawn).toContain(`src="${REACHABLE}"`);
+  expect(drawn).toContain(`href="${REACHABLE}"`);
+  expect(drawn).not.toContain("static.chiphell.com");
+  // The archive's other spelling (`data/attachment/…`) only needs the host moved.
+  expect(fixImages(`<img src="https://static.chiphell.com/data/attachment/forum/202609/18/a.jpg" />`, 0, "chiphell")).toContain(
+    'src="https://www.chiphell.com/data/attachment/forum/202609/18/a.jpg"',
+  );
+  // 4d4y's own picture host is left exactly as its pages wrote it.
+  const other = fixImages(`<img src="https://img02.4d4y.com/forum/attachments/a.jpg" />`, 0, "4d4y");
+  expect(other).toContain("https://img02.4d4y.com/forum/attachments/a.jpg");
 });
 
 test("a Chiphell body drawn while 4d4y is open is still linked to Chiphell", () => {
@@ -705,7 +730,7 @@ test("a thread served in Chiphell's touch template keeps its floors and their pi
   // The picture lives in the list beside the words: the floor is words *and* picture.
   const drawn = fixImages(replies[0].body, 400, "chiphell");
   expect(drawn.match(/<img\b/gi)?.length).toBe(1);
-  expect(drawn).toContain('src="https://static.chiphell.com/forum/202612/02/080221wwpwt6w8u9pt1zt1.jpeg"');
+  expect(drawn).toContain('src="https://www.chiphell.com/data/attachment/forum/202612/02/080221wwpwt6w8u9pt1zt1.jpeg"');
   expect(drawn).toContain("上图上图");
 });
 

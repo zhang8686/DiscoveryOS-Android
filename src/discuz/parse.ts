@@ -1242,6 +1242,25 @@ function proxiedPicture(url: string): boolean {
   return /[?&](?:amp;)?mod=(?:image|attachment)\b/i.test(url) || /\/attachment\.php\?/i.test(url);
 }
 
+/** The same picture over a host the app's loader can actually load.
+ *
+ *  Chiphell files every attachment on `static.chiphell.com`, which answers over an SSL.com chain:
+ *  a picture there is a load error in the app (the release trusts the board's own Sectigo chain,
+ *  which is what `www.chiphell.com` — and every avatar — uses), so a photo post showed its words
+ *  and no photo. The board serves the very same bytes from `www.chiphell.com/data/attachment/…`:
+ *  measured on a 2026 post, identical size over both hosts. Only Chiphell's own attachment paths
+ *  are moved; anything else is left as the page wrote it. */
+function reachablePicture(url: string, site: Site): string {
+  if (site !== "chiphell") return url;
+  const m = /^https?:\/\/static\.chiphell\.com\/(.+)$/i.exec(url);
+  if (!m) return url;
+  const path = m[1];
+  // `forum/…` (the archive) and `data/attachment/forum/…` are the two spellings the board uses.
+  if (path.startsWith("data/attachment/")) return `https://www.chiphell.com/${path}`;
+  if (path.startsWith("forum/")) return `https://www.chiphell.com/data/attachment/${path}`;
+  return url;
+}
+
 /** A link typed as plain text ("https://m.tb.cn/…", "www.example.com") is not an anchor, so the
  *  text view reports no press on it and the app cannot open it. Wrap those in an anchor: only the
  *  text between tags is touched, and text already inside an anchor is left as it is, so a link the
@@ -1353,11 +1372,12 @@ export function fixImages(html: string, displayPx = 0, site: Site = currentSite(
     // still a resized copy so it stays fast). A tap opens the original in the zoomable viewer.
     // No inline style: the text view's HTML reader did not take it, and a body laid out at the
     // picture's own size pushed the players out of reach.
-    const body = displayPx > 0 ? sharperCopy(small, displayPx) : small;
+    const shown = reachablePicture(small, site);
+    const body = displayPx > 0 ? sharperCopy(shown, displayPx) : shown;
     // The wrapper opens the picture this post belongs to: resolved against the thread's own forum,
     // never against whichever forum the app happens to be showing (a Chiphell body drawn while the
     // 4D4Y column is open used to be linked to 4d4y.com, which serves no such picture).
-    const original = absoluteUrl(full ?? small, SITES[site].base);
+    const original = absoluteUrl(reachablePicture(full ?? small, site), SITES[site].base);
     const kept = attrs
       .replace(/\bsrc="[^"]*"/i, "")
       .replace(/\bfile="[^"]*"/i, "")
