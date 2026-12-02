@@ -1,8 +1,8 @@
 {
   "name": "DiscoveryOSX",
   "id": "com.Android.DiscoveryOSX",
-  "version": "1.3.1",
-  "build": 161,
+  "version": "1.3.2",
+  "build": 162,
   "icon": "icon.png",
   "android": {
     "targetSdk": 35

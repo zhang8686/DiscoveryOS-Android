@@ -1166,10 +1166,20 @@ export function threadIdFromLink(href: string): string | undefined {
 export function parseThreadPageInfo(html: string): { title?: string; fid?: string; lastPage?: number } {
   const subject = /<span id="thread_subject">([\s\S]*?)<\/span>/.exec(html)?.[1];
   const pageTitle = /<title>([\s\S]*?)<\/title>/i.exec(html)?.[1];
-  // The board's fid: query-style navigation on 4d4y, rewritten `forum-312-1.html` on Chiphell.
-  const fid = /forumdisplay\.php\?fid=(\d+)/.exec(html)?.[1] ?? /forum-(\d+)-\d+\.html/.exec(html)?.[1];
+  // The board's fid: query-style navigation on 4d4y, rewritten `forum-312-1.html` on Chiphell —
+  // and `forum.php?mod=forumdisplay&fid=312` on its touch template.
+  const fid =
+    /forumdisplay\.php\?fid=(\d+)/.exec(html)?.[1] ??
+    /forum\.php\?mod=forumdisplay&(?:amp;)?fid=(\d+)/.exec(html)?.[1] ??
+    /forum-(\d+)-\d+\.html/.exec(html)?.[1];
   let fromTitle = pageTitle?.replace(/\s+-\s+[^-]*$/, "");
-  const channel = fid ? new RegExp(`forumdisplay\\.php\\?fid=${fid}"[^>]*>([^<]+)</a>`).exec(html)?.[1]?.trim() : undefined;
+  // The site's own name can stand between the channel and the trailing phrase — the touch
+  // template prints "… - 自由水世界2024 - Chiphell - 分享与交流用户体验".
+  fromTitle = fromTitle?.replace(/\s+-\s+(?:Chiphell|4D4Y)(?:\s*论坛)?$/i, "");
+  const channel = !fid
+    ? undefined
+    : (new RegExp(`forumdisplay\\.php\\?fid=${fid}"[^>]*>([^<]+)</a>`).exec(html)?.[1]?.trim() ??
+      new RegExp(`mod=forumdisplay&(?:amp;)?fid=${fid}(?:&[^"]*)?"[^>]*>([^<]+)</a>`).exec(html)?.[1]?.trim());
   if (fromTitle && channel) {
     const suffix = ` - ${htmlDecode(channel)}`;
     if (htmlDecode(fromTitle).endsWith(suffix)) fromTitle = htmlDecode(fromTitle).slice(0, -suffix.length);
@@ -1215,11 +1225,21 @@ export function trimLeadingBlanks(html: string): string {
  *  the bytes and memory. The upload is what the zoomable viewer opens, where sharpness matters.
  *  Anything else is left alone: a size we cannot control must not be guessed at. */
 function sharperCopy(src: string, px: number): string {
+  // A signed copy (`…&key=…`) names exactly one size: the key is a hash over it, so raising the
+  // number makes the forum refuse the request (it answers the sign-in page instead of the picture).
+  if (/[?&]key=/i.test(src)) return src;
   const sized = /([?&]size=)(\d+)(?:x(\d+))?/i.exec(src);
   if (!sized) return src;
   const width = Number(sized[2]);
   if (!Number.isFinite(width) || width >= px) return src;
   return src.slice(0, sized.index) + `${sized[1]}${px}x${px}` + src.slice(sized.index + sized[0].length);
+}
+
+/** Whether `url` is Discuz's on-demand copy of a picture (`forum.php?mod=image`, `attachment.php`).
+ *  Its answer is tied to the reader's session: a picture loader carries no cookie, so that address
+ *  drawn as it is comes out blank. The page usually prints the same picture's plain address too. */
+function proxiedPicture(url: string): boolean {
+  return /[?&](?:amp;)?mod=(?:image|attachment)\b/i.test(url) || /\/attachment\.php\?/i.test(url);
 }
 
 /** A link typed as plain text ("https://m.tb.cn/…", "www.example.com") is not an anchor, so the
@@ -1267,12 +1287,27 @@ function linkifySegment(text: string): string {
 const SMILEY_POINTS = 26;
 
 export function fixImages(html: string, displayPx = 0, site: Site = currentSite()): string {
+  // Chiphell prints an attached picture twice: as the plain file (what a picture is drawn from)
+  // and, in an HTML comment, as the on-demand copy its lightbox opens (`forum.php?mod=image&aid=…
+  // &size=…&key=…`, which answers nothing without the reader's session). Both carry the same
+  // `aimg_<aid>`, so the plain address is remembered by that id before the comments go; without
+  // the pair a body whose visible copy is the session one stayed blank, and the gallery stepped
+  // through every picture twice (the commented copy counted as a page of its own).
+  const byAid = new Map<string, string>();
+  for (const m of html.matchAll(/<img\b[^>]*>/gi)) {
+    const id = /\bid="aimg_(\d+)"/i.exec(m[0])?.[1];
+    const src = /\bsrc="([^"]+)"/i.exec(m[0])?.[1];
+    if (id && src && !proxiedPicture(src) && !byAid.has(id)) byAid.set(id, htmlDecode(src));
+  }
+  // A commented-out picture is not content: the text view draws nothing for it, but the gallery
+  // reads the markup, and the warm-up queue fetched its address.
+  const uncommented = html.replace(/<!--[\s\S]*?-->/g, "");
   // Discuz's hidden attachment spans and their menus are not content: the
   // TextView does not hide `display: none`, so they would show (as the small
   // attachment icons).
   // Discuz lays the body out in a table: a picture's percentage width would
   // then resolve against the cell's content, so the table becomes plain blocks.
-  const flat = html.replace(/<(table|tr|td|th)\b[^>]*>/gi, "<div>").replace(/<\/(table|tr|td|th)>/gi, "</div>");
+  const flat = uncommented.replace(/<(table|tr|td|th)\b[^>]*>/gi, "<div>").replace(/<\/(table|tr|td|th)>/gi, "</div>");
   const visible = flat
     .replace(/<span\b[^>]*display:\s*none[^>]*>[\s\S]*?<\/span>/gi, "")
     // A block that links a file is kept: the file's link is how the post offers it.
@@ -1287,8 +1322,14 @@ export function fixImages(html: string, displayPx = 0, site: Site = currentSite(
     // `zoom()` points at the multi-megabyte original. The page already carries
     // a small copy for display; use it here and keep the original only for the
     // full-screen viewer, so a picture appears quickly on a phone connection.
-    const small = placeholder ? (file ?? src) : src;
-    const full = zoom ?? small;
+    const drawnCopy = placeholder ? (file ?? src) : src;
+    // A session copy is drawn from the plain address of the same picture, when the page printed
+    // one under the same `aimg_<aid>` — the loader has no cookie, so the copy itself comes back as
+    // the forum's sign-in page and the picture would stay blank.
+    const plain = aidPicture(attrs, byAid);
+    const small = plain && proxiedPicture(drawnCopy ?? "") ? plain : drawnCopy;
+    const wanted = zoom ?? small;
+    const full = plain && proxiedPicture(wanted ?? "") ? plain : wanted;
     if (!small) return whole;
     if (/images\/(default|attachicons|common)\//i.test(small)) return "";
     // Discuz files an emoticon under `image/smilies/` in one skin and `image/smiley/` in another —
@@ -1313,7 +1354,10 @@ export function fixImages(html: string, displayPx = 0, site: Site = currentSite(
     // No inline style: the text view's HTML reader did not take it, and a body laid out at the
     // picture's own size pushed the players out of reach.
     const body = displayPx > 0 ? sharperCopy(small, displayPx) : small;
-    const original = absoluteUrl(full ?? small, hostBase());
+    // The wrapper opens the picture this post belongs to: resolved against the thread's own forum,
+    // never against whichever forum the app happens to be showing (a Chiphell body drawn while the
+    // 4D4Y column is open used to be linked to 4d4y.com, which serves no such picture).
+    const original = absoluteUrl(full ?? small, SITES[site].base);
     const kept = attrs
       .replace(/\bsrc="[^"]*"/i, "")
       .replace(/\bfile="[^"]*"/i, "")
@@ -1322,6 +1366,14 @@ export function fixImages(html: string, displayPx = 0, site: Site = currentSite(
       .replace(/\s+/g, " ").trim();
     return `<p><a href="${original}"><img src="${body}"${kept ? " " + kept : ""} width="100%"></a></p>`;
   });
+}
+
+/** The plain (not session-bound) address of the picture an `<img>` names by `aimg_<aid>`, as the
+ *  rest of the page printed it — the copy inside a comment included, which is where Chiphell puts
+ *  it. `undefined` when the page has none. */
+function aidPicture(attrs: string, byAid: Map<string, string>): string | undefined {
+  const aid = /\bid="aimg_(\d+)"/i.exec(attrs)?.[1];
+  return aid ? byAid.get(aid) : undefined;
 }
 
 // Discuz's `[size=N]` as the pixel size of the font (1 to 7).
@@ -1614,6 +1666,14 @@ export function parsePostsLoose(html: string, order: "dateline" | "lastpost" = "
 
 /** The replies on a thread page of a skin whose rows differ from 4d4y's. */
 export function parseRepliesLoose(html: string): Reply[] {
+  const desktop = parseFloorsLoose(html);
+  // Chiphell answers some threads (and any request that carries its touch-style cookie) in its
+  // touch template, which shares none of Discuz's desktop markup: no `post_PID`, no `postmessage`
+  // box. Read as a desktop page it came out as a thread with no floors at all.
+  return desktop.length > 0 ? desktop : parseTouchFloors(html);
+}
+
+function parseFloorsLoose(html: string): Reply[] {
   const replies: Reply[] = [];
   const starts = [...html.matchAll(/<div\b[^>]*\bid="post_(\d+)"/gi)];
   for (let i = 0; i < starts.length; i++) {
@@ -1652,3 +1712,58 @@ export function parseRepliesLoose(html: string): Reply[] {
   }
   return replies;
 }
+
+/** The floors of Chiphell's touch template. Each one is a `<div class="plc" id="pidN">` (the first
+ *  post) or `<div class="plcnotfirst" id="pidN">` (the rest); the words sit in a
+ *  `<div class="[huifusize ]message">`, the poster in an `<a … home.php?mod=space&uid=N>`, the time
+ *  in `<span class="dat">` or `<span class="atopsecg">` and the floor number in
+ *  `<span style="font-size:12px;">2<sup>#</sup></span>`. */
+function parseTouchFloors(html: string): Reply[] {
+  const replies: Reply[] = [];
+  const starts = [...html.matchAll(/<div\b[^>]*\bid="pid(\d+)"[^>]*>/gi)];
+  for (let i = 0; i < starts.length; i++) {
+    const from = starts[i].index ?? 0;
+    const to = i + 1 < starts.length ? starts[i + 1].index ?? html.length : html.length;
+    const block = html.slice(from, to);
+    const body = touchFloorBody(block);
+    if (!body) continue;
+    const uid = /[?&](?:amp;)?uid=(\d+)/.exec(block);
+    // The poster's name link; the avatar link above it holds an `<img>` instead of a name, so the
+    // `[^<]+` run is what tells the two apart.
+    const author = /<a\b[^>]*href="[^"]*[?&](?:amp;)?uid=\d+[^"]*"[^>]*>([^<]+)<\/a>/i.exec(block);
+    const at =
+      /<span\b[^>]*\bclass="(?:dat|atopsecg)"[^>]*>\s*([^<]+?)\s*<\/span>/i.exec(block)?.[1]?.trim() ??
+      /发表于\s*([^<]{4,20})/.exec(block)?.[1]?.trim();
+    const seq = /<span\b[^>]*style="font-size:12px;"[^>]*>\s*(\d+)\s*<sup>#<\/sup>/i.exec(block)?.[1];
+    replies.push({
+      id: starts[i][1],
+      author: {
+        id: uid?.[1] ?? "",
+        name: author ? htmlDecode(author[1]).trim() : "",
+        avatar: /<img\b[^>]*\bsrc="(\.{0,2}\/?data\/avatar\/[^"]+)"/i.exec(block)?.[1] ?? "",
+      },
+      at: at ?? "",
+      seq: seq ? Number(seq) : i + 1,
+      body: unescapeNumericEntities(body),
+    });
+  }
+  return replies;
+}
+
+/** A touch floor's words, with the pictures that template files *outside* them.
+ *
+ *  `<div class="[huifusize ]message">words</div>` is followed by `<ul class="img_list">` — the
+ *  attachments themselves, made as a list beside the text rather than in it. Read as the words
+ *  alone, a floor that is one line plus five photos came out as one line and no pictures at all. */
+function touchFloorBody(block: string): string {
+  const start = /<div\b[^>]*\bclass="(?:huifusize\s+)?message"[^>]*>/i.exec(block);
+  if (!start) return "";
+  const from = (start.index ?? 0) + start[0].length;
+  // The words may hold blocks of their own (a quote), so the close is the one matching the box.
+  const close = closingDivEnd(block, from);
+  if (close < 0) return "";
+  const rest = block.slice(close);
+  const pictures = /<ul\b[^>]*\bclass="[^"]*\bimg_list\b[^"]*"[^>]*>([\s\S]*?)<\/ul>/i.exec(rest)?.[1] ?? "";
+  return block.slice(from, close - "</div>".length) + pictures;
+}
+

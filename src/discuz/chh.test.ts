@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { absoluteAvatar, avatarPath, parseChiphellSearch, parseChiphellSpaceList, parsePmConversation, parsePmForm, parsePmUsers, parseProfile, parseSearchResultsLoose, parseSpaceNotices, searchNextHref } from "./parse";
+import { absoluteAvatar, avatarPath, fixImages, parseChiphellSearch, parseChiphellSpaceList, parsePmConversation, parsePmForm, parsePmUsers, parseProfile, parseRepliesLoose, parseSearchResultsLoose, parseSpaceNotices, parseThreadPageInfo, searchNextHref } from "./parse";
 import { needsWebImage } from "./avatarImage";
 import { ajaxReplyRefusal, messageForSite, parsePostForm, replyTextFor, usesigFor } from "./client";
 import { parseChiphellNoticeCounts } from "./notifications";
@@ -580,3 +580,132 @@ test("Chiphell notice counts never pick up a 4d4y-style number by mistake", () =
   // Its skin has no `私人消息(N)` text; only the prompt marker counts.
   expect(parseChiphellNoticeCounts(`<span>私人消息 (5)</span>`)).toBe(null);
 });
+
+// Chiphell prints an uploaded picture twice: the plain file a reader can load, and — inside an
+// HTML comment, or as the grown-up copy its lightbox opens — the session-bound
+// `forum.php?mod=image&aid=…&key=…`. Only one of them may be drawn, and it must be the plain one:
+// a picture loader carries no cookie, so the session copy answers with the sign-in page and the
+// picture came out blank (and the gallery stepped through every photo twice).
+const PLAIN = "https://static.chiphell.com/forum/202609/18/104904vsuxx773lwxztl2r.jpg";
+const SESSION =
+  "forum.php?mod=image&aid=11907728&size=980x980&key=6c362e21238a9860&type=fixnone";
+
+test("a Chiphell picture is drawn once, from the plain file, on either template", () => {
+  // Desktop template: the plain file is visible, the session copy sits in a comment beside it.
+  const desktop =
+    `上图上图<br />\n` +
+    `<!--<a href="forum.php?mod=viewthread&amp;tid=2903414&amp;aid=11907728&amp;from=album&amp;page=1&amp;mobile=2" class="orange"><img id="aimg_11907728"  src="${SESSION}" alt="_MG_2420.jpg" /></a>-->\n` +
+    `<img id="aimg_11907728" class="zoom" src="${PLAIN}" alt="_MG_2420.jpg" data-action="zoom" />`;
+  // Touch template: the same pair, in `<ul class="img_list">` beside the words.
+  const touch =
+    `上图上图\n<ul class="img_list cl vm">\n` +
+    `<!--<li><a href="forum.php?mod=viewthread&amp;tid=2923380&amp;aid=11907728&amp;from=album&amp;page=1&amp;mobile=2" class="orange"><img id="aimg_11907728" src="${SESSION}" alt="_MG_2420.jpg" /></a>\n</li>-->\n` +
+    `<img id="aimg_11907728" class=" zoom" src="${PLAIN}" alt="_MG_2420.jpg" style="margin-top:5px;" data-action="zoom" />\n</ul>`;
+  for (const body of [desktop, touch]) {
+    const drawn = fixImages(body, 400, "chiphell");
+    expect(drawn.match(/<img\b/gi)?.length).toBe(1);
+    expect(drawn).toContain(`src="${PLAIN}"`);
+    // The wrapper opens the full picture this post belongs to — never the session copy, and never
+    // another forum's host.
+    expect(drawn).toContain(`href="${PLAIN}"`);
+    expect(drawn).not.toContain("mod=image");
+  }
+});
+
+test("a Chiphell picture whose visible copy is the session one is drawn from the plain file", () => {
+  // Some posts put the pair the other way round: the comment holds the plain file. Without the
+  // `aimg_` pair the drawn address stays blank, which is what the report described.
+  const body =
+    `<!--<img id="aimg_11907728" src="${PLAIN}" alt="_MG_2420.jpg" />-->\n` +
+    `<img id="aimg_11907728" class="zoom" onclick="zoom(this, '${SESSION}')" src="${SESSION}" alt="_MG_2420.jpg" />`;
+  const drawn = fixImages(body, 400, "chiphell");
+  expect(drawn.match(/<img\b/gi)?.length).toBe(1);
+  expect(drawn).toContain(`src="${PLAIN}"`);
+  // A signed copy names one size; asking for a wider one makes the forum refuse it.
+  expect(drawn).not.toContain("size=1200x1200");
+});
+
+test("a Chiphell body drawn while 4d4y is open is still linked to Chiphell", () => {
+  // The wrapper used to be resolved against whichever forum the app was showing, so a Chiphell
+  // picture inside a 4d4y column pointed at 4d4y.com, which serves no such file.
+  const drawn = fixImages(`<img id="aimg_1" src="/forum/202609/18/a.jpg" />`, 0, "chiphell");
+  expect(drawn).toContain('href="http://www.chiphell.com/forum/202609/18/a.jpg"');
+});
+
+// Chiphell's touch template (what a thread comes back as when the request carries the site's
+// touch-style cookie) shares none of Discuz's desktop markup — no `post_PID`, no `postmessage`
+// box, and the attached pictures filed in a list *after* the words. Read as a desktop page it was
+// a thread with no floors at all.
+const TOUCH_FLOOR = `
+<div class="postlist ainuoloadmore" id="ainuoloadmore">   <div class="plc" id="pid61058291"  style="border-bottom:none;">
+       \t<div class="ainuo_vtitle cl">
+        \t<div class="tit cl">
+                <h1>四年等不起了 还是老套路吧  精神少女 走起</h1>
+            </div>
+            <div class="newst cl">
+                <a href="home.php?mod=space&uid=296489&do=profile&amp;mobile=2" class="avat1">
+                    <img src="./data/avatar/000/29/64/89_avatar_middle.jpg?ts=1681099728" />
+                </a>
+                <div class="aleft">
+                    <a href="home.php?mod=space&uid=296489&do=profile&amp;mobile=2" >文囝囝</a>
+                    <p><span class="dat">2026-12-2 08:06</span></p>
+                </div>
+            </div>
+        </div>
+       <div class="display pi piauthor" href="#replybtn_61058291">
+            <div class="message">
+                        <table style="width: 100%;table-layout:fixed;"><tr><td>
+                                            上图上图
+                                                                            </td></tr></table>
+                    </div>
+               <ul class="img_list cl vm">
+<!--<li><a href="forum.php?mod=viewthread&amp;tid=2923380&amp;aid=11982271&amp;from=album&amp;page=1&amp;mobile=2" class="orange"><img id="aimg_11982271" src="forum.php?mod=image&aid=11982271&size=980x980&key=1ddc39ea9b14c21e&type=fixnone" alt="a.jpeg" /></a>
+</li>-->
+<img id="aimg_11982271" class=" zoom" src="https://static.chiphell.com/forum/202612/02/080221wwpwt6w8u9pt1zt1.jpeg" alt="a.jpeg" data-action="zoom" />
+               </ul>
+       </div>
+   </div>
+   <div class="plcnotfirst" id="pid61058299" >
+               <span class="avatar"><img src="./data/avatar/000/23/96/38_avatar_middle.jpg?ts=1681099725" /></span>
+       <div class="display pi reply_grey" href="#replybtn_61058299">
+               <ul class="authi">
+                    <li class="grey">
+                                                <a id="replybtn_61058299" class="v_reply dialog" href="forum.php?mod=post&amp;action=reply&amp;fid=312&amp;tid=2923380&amp;repquote=61058299&amp;page=1&amp;mobile=2"><img src="static/image/touch/images/reply.png"></a>
+                                                    <a class="ausize" href="home.php?mod=space&uid=239638&do=profile&amp;mobile=2" >digitalgk111</a>
+                                                <span style="font-size:12px;">2<sup>#</sup></span>
+                                                <span class="atopsecg">2026-12-2 08:07</span>
+                    </li>
+               </ul>
+               <div class="huifusize message">
+                        <table style="width: 100%;table-layout:fixed;"><tr><td>
+                                                    拍的不错，但这个鼻子怪怪的看起来，，
+                                                </td></tr></table>
+                    </div>
+       </div>
+   </div>
+</div>`;
+
+test("a thread served in Chiphell's touch template keeps its floors and their pictures", () => {
+  const info = parseThreadPageInfo(`<title>四年等不起了 还是老套路吧  精神少女 走起 - 自由水世界2024 - Chiphell - 分享与交流用户体验</title><a href="forum.php?mod=forumdisplay&amp;fid=312&amp;mobile=2">自由水世界2024</a>${TOUCH_FLOOR}`);
+  expect(info.title).toBe("四年等不起了 还是老套路吧  精神少女 走起");
+  expect(info.fid).toBe("312");
+
+  const replies = parseRepliesLoose(TOUCH_FLOOR);
+  expect(replies.length).toBe(2);
+  expect(replies[0].id).toBe("61058291");
+  expect(replies[0].author).toEqual({
+    id: "296489",
+    name: "文囝囝",
+    avatar: "./data/avatar/000/29/64/89_avatar_middle.jpg?ts=1681099728",
+  });
+  expect(replies[0].at).toBe("2026-12-2 08:06");
+  expect(replies[1].author.name).toBe("digitalgk111");
+  expect(replies[1].seq).toBe(2);
+  expect(replies[1].at).toBe("2026-12-2 08:07");
+  // The picture lives in the list beside the words: the floor is words *and* picture.
+  const drawn = fixImages(replies[0].body, 400, "chiphell");
+  expect(drawn.match(/<img\b/gi)?.length).toBe(1);
+  expect(drawn).toContain('src="https://static.chiphell.com/forum/202612/02/080221wwpwt6w8u9pt1zt1.jpeg"');
+  expect(drawn).toContain("上图上图");
+});
+
